@@ -1,6 +1,7 @@
 **
 !amnezia-proxy-manager
 !config.example
+!config.gateway.example
 !bin/
 !bin/**
 !lib/

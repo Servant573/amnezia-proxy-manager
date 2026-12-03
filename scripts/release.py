@@ -17,7 +17,8 @@ def build():
     epoch = int(os.environ.get('SOURCE_DATE_EPOCH', '0'))
     if not 0 <= epoch <= 4294967295:
         raise ValueError('SOURCE_DATE_EPOCH должен быть от 0 до 4294967295')
-    names = set(FILES.values()) | {'Makefile', 'scripts/install.py', 'scripts/release.py', 'LICENSE', 'CHANGELOG.md'}
+    names = set(FILES.values()) | {'Makefile', 'scripts/install.py', 'scripts/release.py',
+                                  'scripts/install-gateway.sh', 'LICENSE', 'CHANGELOG.md'}
     payload = {}
     for name in sorted(names):
         path = ROOT / name

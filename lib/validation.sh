@@ -73,6 +73,20 @@ valid_interface_name() {
     [[ "$1" =~ ^[a-zA-Z0-9_=+.-]{1,15}$ && "$1" != . && "$1" != .. ]]
 }
 
+validate_gateway_cidr_sources() {
+    local cidr_key="$1" url_key="$2" item value
+    local -a cidrs=() urls=()
+    value=${!cidr_key}
+    read -ra cidrs <<< "${value//,/ }"
+    read -ra urls <<< "${!url_key}"
+    for item in "${cidrs[@]}"; do
+        is_ipv4 "$item" || is_ipv4_cidr "$item" || die "$cidr_key: ожидаются IPv4-адреса или CIDR"
+    done
+    for item in "${urls[@]}"; do is_https_url "$item" || die "$url_key: ожидаются HTTPS URL"; done
+    printf -v "$cidr_key" '%s' "${cidrs[*]}"
+    printf -v "$url_key" '%s' "${urls[*]}"
+}
+
 validate_gateway_config() {
     local item
     (( ! PROXY_ON )) || die 'Режим шлюза требует PROXY_ON=off'
@@ -83,21 +97,18 @@ validate_gateway_config() {
     for item in "${GATEWAY_MATCH_ACTION:-}" "${GATEWAY_DEFAULT_ACTION:-}"; do
         [[ "$item" == direct || "$item" == tunnel || "$item" == block ]] || die 'Действия шлюза: direct, tunnel или block'
     done
-    if [[ "$GATEWAY_MATCH_ACTION" == tunnel || "$GATEWAY_DEFAULT_ACTION" == tunnel ]]; then
-        (( VPN_ON )) || die 'Действие tunnel требует VPN_ON=on'
+    validate_gateway_cidr_sources GATEWAY_CIDRS GATEWAY_CIDR_URLS
+    validate_gateway_cidr_sources GATEWAY_FORCE_TUNNEL_CIDRS GATEWAY_FORCE_TUNNEL_CIDR_URLS
+    if [[ "$GATEWAY_MATCH_ACTION" == tunnel || "$GATEWAY_DEFAULT_ACTION" == tunnel ||
+        -n "$GATEWAY_FORCE_TUNNEL_CIDRS$GATEWAY_FORCE_TUNNEL_CIDR_URLS" ]]; then
+        (( VPN_ON )) || die 'Действие tunnel и список принудительного VPN требуют VPN_ON=on'
         [[ "$WG_INTERFACE" != "$GATEWAY_INGRESS_IF" && "$WG_INTERFACE" != "$GATEWAY_WAN_IF" && "$WG_INTERFACE" != lo ]] \
             || die 'WG_INTERFACE должен отличаться от входящего VPN, WAN и lo'
     else
         (( ! VPN_ON )) || die 'Политика шлюза без действия tunnel требует VPN_ON=off'
     fi
     [[ -z "$ALLOWED_IPS" && -z "$IPLIST_URLS" && -z "$DNS" ]] || die 'В режиме шлюза оставьте ALLOWED_IPS, IPLIST_URLS и DNS пустыми'
-    for item in $GATEWAY_CIDR_URLS; do is_https_url "$item" || die 'GATEWAY_CIDR_URLS: ожидаются HTTPS URL'; done
-    local -a cidrs=()
-    read -ra cidrs <<< "${GATEWAY_CIDRS//,/ }"
-    for item in "${cidrs[@]}"; do
-        is_ipv4 "$item" || is_ipv4_cidr "$item" || die 'GATEWAY_CIDRS: ожидаются IPv4-адреса или CIDR'
-    done
-    [[ "$GATEWAY_MATCH_ACTION" == "$GATEWAY_DEFAULT_ACTION" || ${#cidrs[@]} -gt 0 || -n "$GATEWAY_CIDR_URLS" ]] \
+    [[ "$GATEWAY_MATCH_ACTION" == "$GATEWAY_DEFAULT_ACTION" || -n "$GATEWAY_CIDRS$GATEWAY_CIDR_URLS" ]] \
         || die 'Для разных действий шлюза задайте список IPv4/CIDR'
 }
 

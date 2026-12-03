@@ -72,4 +72,22 @@ awk '!/^PROXY_STRING=/' "$PROJECT_ROOT/tests/fixtures/valid.conf" > "$CONFIG_FIL
 printf 'VPN_ON=1\nPROXY_ON=0\nPROXY_STRING=\n' >> "$CONFIG_FILE"
 load_config >/dev/null
 [[ "$PROXY_ON" == 0 ]] || fail 'VPN-only minimal config'
+
+cat >> "$CONFIG_FILE" <<'EOF'
+GATEWAY_ON=on
+GATEWAY_INGRESS_IF=awg-in
+GATEWAY_WAN_IF=eth0
+GATEWAY_MATCH_ACTION=direct
+GATEWAY_DEFAULT_ACTION=direct
+EOF
+cp "$CONFIG_FILE" "$TEST_TMP/gateway-config"
+printf 'GATEWAY_FORCE_TUNNEL_CIDRS="203.0.113.10, 203.0.113.20/32"\n' >> "$CONFIG_FILE"
+load_config >/dev/null
+sed -i 's/^VPN_ON=1$/VPN_ON=0/' "$CONFIG_FILE"
+if ( LOG_TO_FILE=0 load_config ) >/dev/null 2>&1; then fail 'forced VPN accepted with VPN off'; fi
+for entry in 'GATEWAY_FORCE_TUNNEL_CIDRS=2001:db8::1' 'GATEWAY_FORCE_TUNNEL_CIDR_URLS=http://lists.example.test/forced'; do
+    cp "$TEST_TMP/gateway-config" "$CONFIG_FILE"
+    printf '%s\n' "$entry" >> "$CONFIG_FILE"
+    if ( LOG_TO_FILE=0 load_config ) >/dev/null 2>&1; then fail "invalid gateway setting accepted: $entry"; fi
+done
 echo 'OK: component modes, conditional validation, startup composition and runtime diagnostics'

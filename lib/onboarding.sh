@@ -1,18 +1,22 @@
 #!/bin/bash
 
 config_template() {
-    local path
-    for path in "$PROJECT_ROOT/config.example" "$PROJECT_ROOT/share/config.example"; do
+    local template="$1" path
+    for path in "$PROJECT_ROOT/$template" "$PROJECT_ROOT/share/$template"; do
         if [[ -f "$path" ]]; then printf '%s' "$path"; return 0; fi
     done
-    echo 'Шаблон config.example не найден в поставке' >&2
+    echo "Шаблон $template не найден в поставке" >&2
     return 1
 }
 
 do_config_init() {
+    local name=config.example template
+    if (( $# )); then
+        [[ $# == 1 && "$1" == --gateway ]] || { echo 'Использование: apm config init [--gateway]' >&2; return 2; }
+        name=config.gateway.example
+    fi
     command -v python3 >/dev/null || { echo 'Для config init нужен python3' >&2; return 1; }
-    local template
-    template=$(config_template) || return 1
+    template=$(config_template "$name") || return 1
     python3 "$PROJECT_ROOT/lib/config_init.py" "$template" "$CONFIG_FILE" || return 1
     printf 'Конфиг создан: %s\nЗаполните параметры, затем выполните config validate, doctor и start.\n' "$CONFIG_FILE"
 }
@@ -41,7 +45,7 @@ do_doctor() {
     echo "OK: Bash $BASH_VERSION (требуется 4.1+)"
     if [[ -f "$CONFIG_FILE" ]]; then
         if summary=$( ( LOG_TO_FILE=0; load_config >/dev/null
-            printf '%s\n' "$VPN_ON" "$PROXY_ON" "$BLOCK_IPV6" "$DNS" "$IPLIST_URLS $GATEWAY_CIDR_URLS" \
+            printf '%s\n' "$VPN_ON" "$PROXY_ON" "$BLOCK_IPV6" "$DNS" "$IPLIST_URLS $GATEWAY_CIDR_URLS $GATEWAY_FORCE_TUNNEL_CIDR_URLS" \
                 "$GATEWAY_ON" "${GATEWAY_INGRESS_IF:-}" "${GATEWAY_WAN_IF:-}" ) 2>/dev/null); then
             local -a fields
             mapfile -t fields <<< "$summary"

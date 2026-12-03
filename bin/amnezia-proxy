@@ -59,7 +59,7 @@ apm ${VERSION}
   run [--gui]  Запустить команду в изолированном sandbox (netns + bwrap);
                --gui пробрасывает дисплей/сессию/GPU для GUI-приложений
   doctor [--sandbox]  Проверить зависимости без изменения системы
-  config init      Создать конфиг без перезаписи существующего
+  config init [--gateway]  Создать конфиг, сохранив существующий файл
   config validate  Проверить конфиг без сети и изменения файлов
   gateway firewall  Вывести базовые правила nftables для шлюза
   help        Показать эту справку
@@ -117,8 +117,9 @@ main() {
         do_doctor "$@"
         return $?
     fi
-    if [[ "$command" == config && $# == 1 && "$1" == init ]]; then
-        do_config_init
+    if [[ "$command" == config && $# -ge 1 && "$1" == init ]]; then
+        shift
+        do_config_init "$@"
         return $?
     fi
     if [[ "$command" == config && $# == 1 && "$1" == validate ]]; then

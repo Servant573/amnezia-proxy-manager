@@ -12,6 +12,9 @@ PROXY_ON=true
 # GATEWAY_CIDR_URLS=https://example.org/ipv4.txt
 # GATEWAY_MATCH_ACTION=direct
 # GATEWAY_DEFAULT_ACTION=tunnel
+# Принудительный VPN имеет приоритет над обоими действиями шлюза.
+# GATEWAY_FORCE_TUNNEL_CIDRS=203.0.113.10/32
+# GATEWAY_FORCE_TUNNEL_CIDR_URLS=https://example.org/force-tunnel.txt
 
 # Интерфейс и ключи AmneziaWG
 # После заполнения: ./apm config validate

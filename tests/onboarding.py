@@ -26,6 +26,14 @@ with tempfile.TemporaryDirectory() as directory:
     config.write_text('original-private-config')
     assert run('config', 'init').returncode != 0
     assert config.read_text() == 'original-private-config'
+    assert run('config', 'init', '--gateway').returncode != 0
+    assert config.read_text() == 'original-private-config'
+    assert run('config', 'init', '--invalid').returncode == 2
+    gateway_config = base / 'gateway/config'
+    result = run('--config', str(gateway_config), 'config', 'init', '--gateway')
+    assert result.returncode == 0, result
+    assert gateway_config.read_bytes() == (ROOT / 'config.gateway.example').read_bytes()
+    assert stat.S_IMODE(gateway_config.stat().st_mode) == 0o600
     explicit = base / 'explicit/config with spaces'
     assert run('--config', str(explicit), 'config', 'init').returncode == 0
     env_file = base / 'env/config'

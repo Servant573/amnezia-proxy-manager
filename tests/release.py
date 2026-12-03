@@ -16,7 +16,8 @@ from install import EXECUTABLES, FILES  # noqa: E402
 with tempfile.TemporaryDirectory() as directory:
     base = Path(directory)
     source = base / 'source'
-    names = set(FILES.values()) | {'Makefile', 'scripts/install.py', 'scripts/release.py', 'LICENSE', 'CHANGELOG.md'}
+    names = set(FILES.values()) | {'Makefile', 'scripts/install.py', 'scripts/release.py',
+                                  'scripts/install-gateway.sh', 'LICENSE', 'CHANGELOG.md'}
     assert not any('REVIEW' in name or 'AUDIT' in name or name.startswith('docs/tasks/') for name in names)
     for name in names:
         out = source / name
@@ -96,6 +97,11 @@ with tempfile.TemporaryDirectory() as directory:
     config = base / 'home/.config/amnezia-proxy-manager/config'
     before = config.read_bytes()
     assert before == (tree / 'config.example').read_bytes()
+    gateway_config = base / 'gateway.conf'
+    result = subprocess.run([app, '--config', gateway_config, 'config', 'init', '--gateway'],
+                            env=env, cwd=base, capture_output=True, text=True)
+    assert result.returncode == 0, result
+    assert gateway_config.read_bytes() == (tree / 'config.gateway.example').read_bytes()
     metadata = base / 'installed/share/doc/amnezia-proxy-manager'
     assert (metadata / 'LICENSE').read_bytes() == (tree / 'LICENSE').read_bytes()
     make('uninstall', cwd=tree)

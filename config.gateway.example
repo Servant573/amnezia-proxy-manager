@@ -1,0 +1,18 @@
+# Первый VPS. Телефон подключается к входящему интерфейсу AmneziaWG.
+GATEWAY_ON=on
+GATEWAY_INGRESS_IF=awg-in
+GATEWAY_WAN_IF=eth0
+VPN_ON=on
+PROXY_ON=off
+
+# Замените демонстрационные адреса своим списком DIRECT.
+GATEWAY_CIDRS=203.0.113.0/24
+GATEWAY_MATCH_ACTION=direct
+GATEWAY_DEFAULT_ACTION=tunnel
+GATEWAY_FORCE_TUNNEL_CIDRS=
+# GATEWAY_CIDR_URLS=https://example.org/direct.txt
+# GATEWAY_FORCE_TUNNEL_CIDR_URLS=https://example.org/force-tunnel.txt
+
+# Отдельный профиль AmneziaWG для подключения APM ко второму VPS.
+WG_INTERFACE=awg-out
+VPN_LINK="vpn://replace-with-second-vps-guest-key"

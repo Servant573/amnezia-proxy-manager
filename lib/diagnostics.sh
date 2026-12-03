@@ -25,7 +25,7 @@ do_test() {
 diagnose_runtime() {
     local mode="$1" failures=0 unknown=0 config_result owner_iface owner_index owner_boot
     local route actual_endpoint latest now age endpoint_output owned=0 proxy_ready=0 guard_status
-    local actual recommended line policy_rule
+    local actual recommended line policy_rule gateway_rules
     # Endpoint is filled only by successful inspection of the running peer.
     ENDPOINT_IPS=""
     PUBLIC_KEY=""
@@ -124,8 +124,16 @@ diagnose_runtime() {
     fi
     if (( GATEWAY_ON )); then
         echo "Шлюз: вход $GATEWAY_INGRESS_IF, WAN $GATEWAY_WAN_IF, список=$GATEWAY_MATCH_ACTION остальные=$GATEWAY_DEFAULT_ACTION"
-        if [[ -e "$SESSION_FILE" && "$SESSION_PHASE" == ready ]] && gateway_is_active; then
+        if [[ -e "$SESSION_FILE" && "$SESSION_PHASE" == ready ]] && gateway_rules=$(gateway_active_rules); then
             echo 'Транзит: правила IPv4 загружены, IPv6 закрыт'
+            if [[ "$gateway_rules" == *'set force_tunnel {'* ]]; then
+                if [[ "$gateway_rules" == *"ip daddr @force_tunnel meta mark set $GATEWAY_TUNNEL_MARK return"* ]]; then
+                    echo 'Принудительный VPN: правило активно'
+                else
+                    echo 'Принудительный VPN: FAIL — правило отсутствует или изменено'
+                    failures=$((failures + 1))
+                fi
+            fi
             if (( VPN_ON )); then
                 route=$(ip -4 route show table "$GATEWAY_ROUTE_TABLE" dev "$WG_INTERFACE" 2>/dev/null || true)
                 policy_rule=$(gateway_policy_rule "$GATEWAY_INGRESS_IF" 2>/dev/null || true)

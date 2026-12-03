@@ -21,7 +21,8 @@ collapse_routes.py proxy.sh sandbox.sh paths.sh ipv6.sh transport.sh guard.sh
 runtime.sh tunnel.sh log.sh onboarding.sh config_init.py gateway.sh'''.split()
 FILES = {name: name for name in ('apm', 'apm-gui', 'amnezia-proxy-manager', 'bin/amnezia-proxy', 'bin/amnezia-proxy-gui')}
 FILES.update({f'lib/{name}': f'lib/{name}' for name in LIB_FILES})
-FILES.update({'config.example': 'share/config.example', 'README.md': 'share/doc/README.md',
+FILES.update({'config.example': 'share/config.example', 'config.gateway.example': 'share/config.gateway.example',
+              'README.md': 'share/doc/README.md',
               'docs/REFERENCE.md': 'share/doc/docs/REFERENCE.md',
               'docs/CONFIGURATION.md': 'share/doc/docs/CONFIGURATION.md',
               'docs/INSTALLATION.md': 'share/doc/docs/INSTALLATION.md',

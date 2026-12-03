@@ -65,8 +65,9 @@ pair "$gateway" wan 192.0.2.1/24 "$service_node" from_gateway 192.0.2.2/24
 pair "$exit_node" wan 198.51.100.1/24 "$service_node" from_exit 198.51.100.2/24
 at "$gateway" ip route add default via 192.0.2.2
 at "$exit_node" ip route add default via 198.51.100.2
-at "$service_node" ip addr add 203.0.113.10/32 dev lo
-at "$service_node" ip addr add 203.0.113.20/32 dev lo
+for address in 203.0.113.{10,11,20}; do
+    at "$service_node" ip addr add "$address/32" dev lo
+done
 for node in "$gateway" "$exit_node"; do
     at "$node" sysctl -qw net.ipv4.ip_forward=1
     at "$node" sysctl -qw net.ipv4.conf.all.rp_filter=0
@@ -123,7 +124,7 @@ class DatagramHandler(BaseRequestHandler):
         _, sock = self.request
         sock.sendto(self.client_address[0].encode(), self.client_address)
 
-for address in ('203.0.113.10', '203.0.113.20'):
+for address in ('203.0.113.10', '203.0.113.11', '203.0.113.20'):
     datagrams = UDPServer((address, 8000), DatagramHandler)
     Thread(target=datagrams.serve_forever, daemon=True).start()
 HTTPServer(('0.0.0.0', 8000), Handler).serve_forever()
@@ -131,17 +132,19 @@ PY
 service=$!
 
 write_config() {
-    local vpn_on=off
-    if [[ "$1" == tunnel || "$2" == tunnel ]]; then vpn_on=on; fi
+    local vpn_on=off cidrs="${3:-203.0.113.10}" forced="${4:-}" forced_urls="${5:-}"
+    if [[ "$1" == tunnel || "$2" == tunnel || -n "$forced$forced_urls" ]]; then vpn_on=on; fi
     cat > "$AMNEZIA_PROXY_CONFIG" <<EOF
 VPN_ON=$vpn_on
 PROXY_ON=off
 GATEWAY_ON=on
 GATEWAY_INGRESS_IF=awg-in
 GATEWAY_WAN_IF=wan
-GATEWAY_CIDRS=203.0.113.10
+GATEWAY_CIDRS=$cidrs
 GATEWAY_MATCH_ACTION=$1
 GATEWAY_DEFAULT_ACTION=$2
+GATEWAY_FORCE_TUNNEL_CIDRS=$forced
+GATEWAY_FORCE_TUNNEL_CIDR_URLS=$forced_urls
 WG_INTERFACE=awg-out
 PRIVATE_KEY=$(< "$work/apm.key")
 PUBLIC_KEY=$(< "$work/exit.pub")
@@ -193,19 +196,24 @@ blocked() {
     fi
 }
 
-write_config direct tunnel
+write_config direct tunnel 203.0.113.8/29 203.0.113.11/32
 apm gateway firewall | at "$gateway" nft -f -
 blocked 10
 start_gateway
 snapshot=$(apm status) || { echo "$snapshot" >&2; exit 1; }
 grep -F 'Транзит: правила IPv4 загружены' <<< "$snapshot"
+grep -F 'Принудительный VPN: правило активно' <<< "$snapshot"
 expect_exit 10 192.0.2.1
+expect_exit 11 198.51.100.1
 expect_exit 20 198.51.100.1
 [[ "$(datagram 10)" == 192.0.2.1 ]]
+[[ "$(datagram 11)" == 198.51.100.1 ]]
 [[ "$(datagram 20)" == 198.51.100.1 ]]
+[[ "$(at "$gateway" curl -qfsS --noproxy '*' --max-time 2 http://203.0.113.11:8000/)" == 192.0.2.1 ]]
 if at "$phone" ping -6 -q -c 1 -W 1 fd00:20::2 >/dev/null; then echo 'Обнаружен транзит IPv6' >&2; exit 1; fi
 at "$gateway" ip link del awg-out
 expect_exit 10 192.0.2.1
+blocked 11
 blocked 20
 apm stop
 wait "$manager" || true
@@ -263,4 +271,24 @@ if at "$gateway" timeout 5 "$project/apm" start > "$work/invalid-list.log" 2>&1;
 fi
 grep -F 'содержит невалидный IPv4/CIDR' "$work/invalid-list.log"
 blocked 10
-echo 'OK: two AWG tunnels, TCP/UDP exit IPs, IPv6, link/rule loss, SIGKILL, stop and invalid CIDR source'
+
+write_config direct direct 203.0.113.10/32 '' https://lists.example.test/forced
+curl() { :; }
+export -f curl
+if at "$gateway" timeout 5 "$project/apm" start > "$work/empty-list.log" 2>&1; then
+    echo 'Шлюз принял пустой список принудительного VPN' >&2
+    exit 1
+fi
+grep -F 'Не удалось подготовить список принудительного VPN' "$work/empty-list.log"
+blocked 10
+
+curl() { printf '203.0.113.10/32\n'; }
+export -f curl
+start_gateway
+expect_exit 10 198.51.100.1
+expect_exit 20 192.0.2.1
+apm stop
+wait "$manager" || true
+manager=
+blocked 10
+echo 'OK: two AWG tunnels, forced VPN precedence, TCP/UDP exit IPs, IPv6, link/rule loss, SIGKILL, stop and invalid CIDR sources'

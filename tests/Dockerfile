@@ -3,7 +3,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     make bash coreutils util-linux iproute2 nftables procps findutils grep sed gawk python3 curl openssl \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
-COPY apm apm-gui amnezia-proxy-manager config.example ./
+COPY apm apm-gui amnezia-proxy-manager config.example config.gateway.example ./
 COPY bin/ bin/
 COPY lib/ lib/
 COPY tests/ tests/

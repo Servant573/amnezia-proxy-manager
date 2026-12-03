@@ -29,10 +29,11 @@ EOF
 
 gateway_cidrs() {
     local source raw line item count
-    local -a items cidrs=()
-    for source in inline $GATEWAY_CIDR_URLS; do
+    local -a items urls=() cidrs=()
+    read -ra urls <<< "$2"
+    for source in inline "${urls[@]}"; do
         if [[ "$source" == inline ]]; then
-            raw="$GATEWAY_CIDRS"
+            raw="$1"
         else
             raw=$(curl -q -fsSL --proto '=https' --proto-redir '=https' --max-time 45 --connect-timeout 10 -- "$source") \
                 || die "Не удалось загрузить список шлюза $source" >&2
@@ -107,19 +108,27 @@ gateway_classify_rule() {
 
 gateway_egress_rules() {
     local interface="$1" mark="$2" action="$3" reply_match=''
-    if [[ "$GATEWAY_MATCH_ACTION" != "$GATEWAY_DEFAULT_ACTION" ]]; then
-        if [[ "$action" == "$GATEWAY_MATCH_ACTION" ]]; then reply_match='ct original ip daddr @destinations'
-        else reply_match='ct original ip daddr != @destinations'; fi
-    fi
+    local reply_rule="add rule inet apm_gateway permit meta nfproto ipv4 meta iif $interface meta oif $gateway_ingress_index ct direction reply ct state established,related"
     cat <<EOF
 add rule inet apm_gateway permit meta nfproto ipv4 meta iif $gateway_ingress_index meta oif $interface meta mark $mark counter accept
-add rule inet apm_gateway permit meta nfproto ipv4 meta iif $interface meta oif $gateway_ingress_index ct direction reply ct state established,related $reply_match counter accept
 add rule inet apm_gateway source_nat meta iif $gateway_ingress_index meta oif $interface meta mark $mark masquerade
 EOF
+    if [[ -n "$force_prefixes" && "$action" == tunnel ]]; then
+        printf '%s ct original ip daddr @force_tunnel counter accept\n' "$reply_rule"
+    fi
+    if [[ "$action" == "$GATEWAY_MATCH_ACTION" || "$action" == "$GATEWAY_DEFAULT_ACTION" ]]; then
+        if [[ "$GATEWAY_MATCH_ACTION" != "$GATEWAY_DEFAULT_ACTION" ]]; then
+            if [[ "$action" == "$GATEWAY_MATCH_ACTION" ]]; then reply_match='ct original ip daddr @destinations'
+            else reply_match='ct original ip daddr != @destinations'; fi
+        fi
+        # A reply on the previous egress must not keep an old DIRECT flow open.
+        if [[ -n "$force_prefixes" ]]; then reply_match+=' ct original ip daddr != @force_tunnel'; fi
+        printf '%s %s counter accept\n' "$reply_rule" "$reply_match"
+    fi
 }
 
 gateway_activate() {
-    local gateway_ingress_index wan_index tunnel_index gateway_boot rules routes prefixes="$1"
+    local gateway_ingress_index wan_index tunnel_index gateway_boot rules routes prefixes="$1" force_prefixes="$2"
     gateway_ingress_index=$(interface_index "$GATEWAY_INGRESS_IF") || return 1
     wan_index=$(interface_index "$GATEWAY_WAN_IF") || return 1
     if (( VPN_ON )); then
@@ -141,6 +150,11 @@ create chain inet apm_gateway classify { type filter hook prerouting priority -9
 create chain inet apm_gateway source_nat { type nat hook postrouting priority 95; policy accept; }
 add rule inet apm_gateway classify meta iif $gateway_ingress_index ip daddr 169.254.0.0/16 drop
 EOF
+        if [[ -n "$force_prefixes" ]]; then
+            echo 'create set inet apm_gateway force_tunnel { type ipv4_addr; flags interval; }'
+            printf 'add element inet apm_gateway force_tunnel { %s }\n' "$force_prefixes"
+            gateway_classify_rule 'ip daddr @force_tunnel' tunnel
+        fi
         if [[ -n "$prefixes" ]]; then
             printf 'add element inet apm_gateway destinations { %s }\n' "$prefixes"
             gateway_classify_rule 'ip daddr @destinations' "$GATEWAY_MATCH_ACTION"
@@ -153,12 +167,13 @@ EOF
     } | run_privileged nft -f -
 }
 
-gateway_is_active() {
+gateway_active_rules() {
     local owner table
     read -r owner _ < "$GATEWAY_FILE" || return 1
     [[ "$owner" == "$SESSION_ID" ]] || return 1
     table=$(run_privileged nft -t list table inet apm_gateway) || return 1
-    [[ "$table" == *"comment \"apm-$owner\""* && "$table" == *'chain classify {'* && "$table" == *'chain source_nat {'* ]]
+    [[ "$table" == *"comment \"apm-$owner\""* && "$table" == *'chain classify {'* && "$table" == *'chain source_nat {'* ]] || return 1
+    printf '%s\n' "$table"
 }
 
 stop_gateway() {
@@ -177,6 +192,7 @@ stop_gateway() {
                     if [[ "$table" == *'chain classify {'* ]]; then echo 'delete chain inet apm_gateway classify'; fi
                     if [[ "$table" == *'chain source_nat {'* ]]; then echo 'delete chain inet apm_gateway source_nat'; fi
                     if [[ "$table" == *'set destinations {'* ]]; then echo 'delete set inet apm_gateway destinations'; fi
+                    if [[ "$table" == *'set force_tunnel {'* ]]; then echo 'delete set inet apm_gateway force_tunnel'; fi
                 } | run_privileged nft -f - || return 1
             elif [[ "$table" == *'chain apm_session {'* ]]; then
                 # An exclusive claim that lost the race owns no host resources.
