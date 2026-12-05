@@ -23,7 +23,7 @@ WG_INTERFACE=amnw0
 # настраивается из неё: ключи, адрес, endpoint и обфускация берутся из ссылки,
 # а перечисленные ниже поля VPN можно оставить пустыми. Ручные значения
 # PRIVATE_KEY/ADDRESS/PUBLIC_KEY/ENDPOINT при этом игнорируются. Роутинг
-# (ALLOWED_IPS/IPLIST_URLS), DNS, WG_MTU и PERSISTENTKEEPALIVE из ссылки не
+# (ALLOWED_IPS/IPLIST_URLS), DNS и PERSISTENTKEEPALIVE из ссылки не
 # берутся и настраиваются как обычно.
 VPN_LINK=
 PRIVATE_KEY="replace-me"
@@ -36,9 +36,10 @@ PRESHARED_KEY="replace-me"
 # Если на сервере PSK не используется, задайте PRESHARED_KEY=.
 ENDPOINT=198.51.100.10:51820
 PERSISTENTKEEPALIVE=25
-# auto использует расчёт awg-quick: MTU маршрута к endpoint минус 80.
+# По умолчанию используется допустимый MTU профиля VPN_LINK или auto.
+# Явное auto использует расчёт awg-quick: MTU маршрута к endpoint минус 80.
 # Число задаёт фиксированный MTU, например WG_MTU=1390.
-WG_MTU=auto
+# WG_MTU=auto
 # Максимальное ожидание успешного VPN handshake (1–300 секунд).
 VPN_CONNECT_TIMEOUT=30
 

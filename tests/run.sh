@@ -95,8 +95,7 @@ printf '%s\n' \
     'printf "203.0.113.10 STREAM host\\n203.0.113.11 STREAM host\\n203.0.113.10 STREAM host\\n"' \
     > "${MOCK_BIN}/getent"
 chmod 755 "${MOCK_BIN}/getent"
-PATH="${MOCK_BIN}:${PATH}"
-assert_eq "203.0.113.10 203.0.113.11" "$(resolve_ipv4_host proxy.test)" "резолвинг hostname"
+assert_eq "203.0.113.10 203.0.113.11" "$(PATH="${MOCK_BIN}:${PATH}" resolve_ipv4_host proxy.test)" "резолвинг hostname"
 
 curl() {
     printf '%s\n' '198.51.100.0/24' '999.1.1.1/24' '192.0.2.0/99' ' # comment'
@@ -198,6 +197,13 @@ XDG_RESULT=$(env -u AMNEZIA_PROXY_CONFIG \
 assert_eq "${TEST_TMP}/xdg-home/.config/amnezia-proxy-manager/config|${TEST_TMP}/xdg-home/.local/state/amnezia-proxy-manager|${TEST_TMP}/xdg-home/.cache/amnezia-proxy-manager|/tmp/amnezia-proxy-manager-${UID}" \
     "$XDG_RESULT" "XDG-пути по умолчанию"
 
+passwd_home=$(getent passwd "$UID" | cut -d: -f6)
+CONFIG_RESULT=$(env -u HOME -u AMNEZIA_PROXY_CONFIG -u XDG_CONFIG_HOME \
+    bash -c 'source "$1"; printf "%s|%s" "$(printenv HOME)" "$CONFIG_FILE"' \
+    _ "$SCRIPT")
+assert_eq "$passwd_home|$passwd_home/.config/amnezia-proxy-manager/config" "$CONFIG_RESULT" \
+    "CLI без HOME использует домашний каталог по UID"
+
 mkdir -p "${TEST_TMP}/legacy-home"
 touch "${TEST_TMP}/legacy-home/.amnezia-proxy.conf"
 CONFIG_RESULT=$(env -u AMNEZIA_PROXY_CONFIG \
@@ -272,9 +278,9 @@ VPRIV="AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
 VPUB="AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAE="
 VPSK="AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAI="
 make_vpn_link() {
-    python3 - "$1" <<'PY'
+    python3 - "$1" "${2:-1280}" <<'PY'
 import sys, json, base64, zlib, struct
-mode = sys.argv[1]
+mode, mtu = sys.argv[1:]
 priv = base64.b64encode(b"\x00" * 31 + b"\x00").decode()
 pub = base64.b64encode(b"\x00" * 31 + b"\x01").decode()
 psk = base64.b64encode(b"\x00" * 31 + b"\x02").decode()
@@ -296,7 +302,7 @@ cfg = {
                 "hostName": "198.51.100.1",
                 "port": 51820,
                 "persistent_keep_alive": "25",
-                "mtu": "1280",
+                "mtu": mtu,
             }),
         },
     }],
@@ -304,6 +310,12 @@ cfg = {
     "dns1": "1.1.1.1",
     "dns2": "1.0.0.1",
 }
+if mtu == "native":
+    awg = cfg["containers"][0]["awg"]
+    client = json.loads(awg["last_config"])
+    del client["mtu"]
+    client["config"] = client["config"].replace("[Interface]\n", "[Interface]\nMTU = 1376\n")
+    awg["last_config"] = json.dumps(client)
 raw = json.dumps(cfg).encode()
 payload = struct.pack(">I", len(raw)) + zlib.compress(raw) if mode == "compressed" else raw
 print("vpn://" + base64.urlsafe_b64encode(payload).decode().rstrip("="))
@@ -349,6 +361,25 @@ chmod 600 "$CONFIG_FILE"
 load_config >/dev/null
 assert_eq "$VPRIV" "$PRIVATE_KEY" "VPN_LINK (plain) PRIVATE_KEY"
 assert_eq "198.51.100.1:51820" "$ENDPOINT" "VPN_LINK (plain) ENDPOINT"
+assert_eq "1280" "$WG_MTU" "VPN_LINK задаёт MTU по умолчанию"
+ALLOWED_IPS=0.0.0.0/0 generate_wg_config >/dev/null
+grep -q '^MTU = 1280$' "$WG_TMP_CONF" || fail "MTU из VPN_LINK не попал во временный конфиг"
+rm -f -- "$WG_TMP_CONF"
+
+printf '%s\n' 'WG_MTU=1390' >> "$CONFIG_FILE"
+load_config >/dev/null
+assert_eq "1390" "$WG_MTU" "явный MTU имеет приоритет над VPN_LINK"
+
+for mtu_source in native 0; do
+    printf '%s\n' 'WG_INTERFACE=amn-test' "VPN_LINK=$(make_vpn_link plain "$mtu_source")" \
+        'PROXY_STRING=203.0.113.1:3128:user:pa:ss' > "$CONFIG_FILE"
+    load_config >/dev/null
+    if [[ "$mtu_source" == native ]]; then
+        assert_eq "1376" "$WG_MTU" "VPN_LINK использует MTU нативного конфига"
+    else
+        assert_eq "auto" "$WG_MTU" "VPN_LINK с MTU вне диапазона оставляет auto"
+    fi
+done
 
 printf '%s\n' \
     'WG_INTERFACE=amn-test' \

@@ -21,9 +21,7 @@ strip_quotes() {
     printf '%s' "$s"
 }
 
-# Расшифровывает VPN_LINK и заполняет поля туннеля. Вызывается до применения
-# defaults, чтобы ссылка полностью переопределяла ручные значения, а пропущенные
-# ею параметры получили defaults ниже по коду.
+# Декодирует VPN_LINK и заполняет поля туннеля до применения значений по умолчанию.
 apply_vpn_link() {
     [[ -n "${VPN_LINK:-}" ]] || return 0
     command -v python3 >/dev/null 2>&1 || die "python3 не найден; нужен для декодирования VPN_LINK"
@@ -32,9 +30,6 @@ apply_vpn_link() {
         die "Не удалось декодировать VPN_LINK"
     fi
 
-    # Роутинг (ALLOWED_IPS/IPLIST_URLS) и тюнинг (DNS, WG_MTU,
-    # PERSISTENTKEEPALIVE) остаются пользовательскими и не берутся из ссылки:
-    # ссылка задаёт только «личность» туннеля и обфускацию.
     PRIVATE_KEY=""; PUBLIC_KEY=""; PRESHARED_KEY=""; ADDRESS=""; ENDPOINT=""
     Jc=""; Jmin=""; Jmax=""; S1=""; S2=""; S3=""; S4=""
     H1=""; H2=""; H3=""; H4=""; I1=""; I2=""; I3=""; I4=""; I5=""
@@ -47,6 +42,11 @@ apply_vpn_link() {
         case "$key" in
             PRIVATE_KEY|PUBLIC_KEY|PRESHARED_KEY|ADDRESS|ENDPOINT|Jc|Jmin|Jmax|S1|S2|S3|S4|H1|H2|H3|H4|I1|I2|I3|I4|I5)
                 printf -v "$key" '%s' "$value" ;;
+            WG_MTU)
+                if [[ -z "${WG_MTU:-}" ]] && is_uint_between "$value" 576 9000; then
+                    WG_MTU="$value"
+                fi
+                ;;
         esac
     done <<< "$out"
     log INFO "Туннель настроен из VPN_LINK"

@@ -151,8 +151,9 @@ def extract(config):
                 "H1", "H2", "H3", "H4", "I1", "I2", "I3", "I4", "I5"):
         result[key] = first_nonempty(client.get(key), awg.get(key), conf.get(key))
 
-    # DNS, MTU, keepalive и маршрутизация (AllowedIPs) намеренно не
-    # экспортируются: их задаёт пользователь через конфиг (с project defaults).
+    mtu = first_nonempty(client.get("mtu"), conf.get("MTU"))
+    if re.fullmatch(r"[0-9]{1,4}", mtu):
+        result["WG_MTU"] = mtu
 
     return result
 

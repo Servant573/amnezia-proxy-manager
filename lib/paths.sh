@@ -2,6 +2,14 @@
 
 APP_NAME="amnezia-proxy-manager"
 
+if [[ -z "${HOME:-}" ]]; then
+    if ! IFS=: read -r _ _ _ _ _ HOME _ < <(getent passwd "$UID") || [[ "$HOME" != /* ]]; then
+        printf 'Не удалось определить домашний каталог для UID %s. Задайте HOME.\n' "$UID" >&2
+        exit 1
+    fi
+    export HOME
+fi
+
 CONFIG_HOME="${XDG_CONFIG_HOME:-${HOME}/.config}"
 CACHE_HOME="${XDG_CACHE_HOME:-${HOME}/.cache}"
 STATE_HOME="${XDG_STATE_HOME:-${HOME}/.local/state}"
