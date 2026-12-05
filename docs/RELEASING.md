@@ -15,8 +15,7 @@ make dist
 ```
 
 Версия читается из VERSION в bin/amnezia-proxy. Для неё обязателен раздел в
-CHANGELOG.md. Текущая подготовленная версия — 0.5.0. Наличие локального архива само по себе не означает,
-что тег отправлен или публичный релиз создан.
+CHANGELOG.md. Текущая подготовленная версия — 0.6.0.
 
 Результат: `dist/apm-<версия>-linux.tar.gz` и одноимённый файл `.sha256`.
 Внутри — один каталог с версией и RELEASE.json: платформа, лицензия, SHA256
@@ -36,9 +35,9 @@ UID/GID, порядок, права, tar/gzip-метаданные нормал�
 ## Проверка пользователем
 
 ```bash
-sha256sum --check apm-0.5.0-linux.tar.gz.sha256
-tar -xzf apm-0.5.0-linux.tar.gz
-cd apm-0.5.0-linux
+sha256sum --check apm-0.6.0-linux.tar.gz.sha256
+tar -xzf apm-0.6.0-linux.tar.gz
+cd apm-0.6.0-linux
 make install
 export PATH="$HOME/.local/bin:$PATH"
 apm --version
@@ -63,8 +62,8 @@ apm config init
 текущий HEAD. Например, после успешного CI для релизного коммита:
 
 ```bash
-git tag -a v0.5.0 <проверенный-коммит> -m "apm v0.5.0"
-git push origin refs/tags/v0.5.0
+git tag -a v0.6.0 <проверенный-коммит> -m "apm v0.6.0"
+git push origin refs/tags/v0.6.0
 ```
 
 Существующий v0.3.0 не перемещается. Теги, push и публикация не выполняются
