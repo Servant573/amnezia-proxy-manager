@@ -30,6 +30,7 @@ PROXY_CFG="${RUNTIME_DIR}/3proxy.cfg"
 LOG_FILE="${STATE_DIR}/manager.log"
 PROXY_LOG_FILE="${STATE_DIR}/3proxy.log"
 SANDBOX_LOG_FILE="${STATE_DIR}/sandbox.log"
+GATEWAY_HEALTH_FILE="${STATE_DIR}/gateway-health.json"
 PID_FILE="${RUNTIME_DIR}/3proxy.pid"
 MANAGER_PID_FILE="${RUNTIME_DIR}/manager.pid"
 LOCK_FILE="${RUNTIME_DIR}/manager.lock"
@@ -79,7 +80,9 @@ init_paths() {
         # hard-linked files before any redirection can overwrite their targets.
         while IFS= read -r -d '' entry; do
             [[ ! -L "$entry" && -f "$entry" && -O "$entry" ]] &&
-                [[ "$(stat -c %h -- "$entry")" == 1 ]] || {
+                [[ "$(stat -c %h -- "$entry" 2>/dev/null)" == 1 ]] || {
+                    # A concurrent atomic write can rename an entry during the scan.
+                    [[ -e "$entry" || -L "$entry" ]] || continue
                     echo "Небезопасный файл: $entry" >&2; return 1;
                 }
         done < <(find "$path" -mindepth 1 -maxdepth 1 -print0)

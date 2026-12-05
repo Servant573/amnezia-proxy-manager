@@ -2,7 +2,42 @@
 
 # Commands return 0 verified, 1 unhealthy, 2 incomplete/invalid, 3 stopped.
 do_status() { diagnose_runtime status; }
-do_diagnose() { diagnose_runtime diagnose; }
+
+do_diagnose() {
+    if (( $# == 0 )); then
+        diagnose_runtime diagnose
+        return
+    fi
+    local seconds="${2-90}" rule
+    if [[ "$1" != --watch || $# -gt 2 ]] || ! is_uint_between "$seconds" 1 300; then
+        echo 'Использование: apm diagnose [--watch [секунды, 1–300]]' >&2
+        return 2
+    fi
+    diagnose_runtime diagnose || return "$?"
+    if (( ! GATEWAY_ON || ! VPN_ON )); then
+        echo 'Для --watch нужен активный шлюз с исходящим VPN' >&2
+        return 2
+    fi
+    rule=$(gateway_probe_rule "$WG_INTERFACE") || return 2
+    if [[ -z "$rule" ]]; then
+        echo 'Маршрут диагностики отсутствует. Перезапустите APM, чтобы применить правила текущей версии.' >&2
+        return 2
+    fi
+    python3 "$PROJECT_ROOT/lib/gateway_diagnostics.py" watch "$WG_INTERFACE" "$seconds" "$GATEWAY_HEALTH_FILE"
+}
+
+do_gateway_explain() {
+    if ! is_ipv4 "$1"; then
+        echo 'Укажите один IPv4-адрес назначения' >&2
+        return 2
+    fi
+    if ! session_load || (( ! GATEWAY_ON )) || [[ "$SESSION_PHASE" != ready ]] || ! gateway_active_rules >/dev/null; then
+        echo 'Активная политика шлюза не подтверждена' >&2
+        return 2
+    fi
+    run_privileged nft -j list table inet apm_gateway | \
+        python3 "$PROJECT_ROOT/lib/gateway_diagnostics.py" explain "$1" "$SESSION_ID" "$GATEWAY_MATCH_ACTION" "$GATEWAY_DEFAULT_ACTION"
+}
 
 do_test() {
     load_config

@@ -11,10 +11,11 @@ work=$(mktemp -d)
 nodes=()
 manager=
 service=
+probe=
 phone='' gateway='' exit_node='' service_node=''
 cleanup() {
     local pid
-    for pid in "$manager" "$service" "${nodes[@]}"; do
+    for pid in "$manager" "$service" "$probe" "${nodes[@]}"; do
         if [[ -n "$pid" ]]; then kill "$pid" 2>/dev/null || true; fi
     done
     wait 2>/dev/null || true
@@ -65,7 +66,7 @@ pair "$gateway" wan 192.0.2.1/24 "$service_node" from_gateway 192.0.2.2/24
 pair "$exit_node" wan 198.51.100.1/24 "$service_node" from_exit 198.51.100.2/24
 at "$gateway" ip route add default via 192.0.2.2
 at "$exit_node" ip route add default via 198.51.100.2
-for address in 203.0.113.{10,11,20}; do
+for address in 203.0.113.{10,11,20} 1.1.1.1 8.8.8.8; do
     at "$service_node" ip addr add "$address/32" dev lo
 done
 for node in "$gateway" "$exit_node"; do
@@ -108,9 +109,14 @@ table ip exit_nat {
     }
 }
 EOF
-nsenter --net="/proc/$service_node/ns/net" python3 - <<'PY' &
+openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=dns.google \
+    -addext subjectAltName=DNS:dns.google -keyout "$work/probe.key" -out "$work/probe.crt" >/dev/null 2>&1
+nsenter --net="/proc/$service_node/ns/net" python3 - "$work" <<'PY' &
 from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
 from socketserver import BaseRequestHandler, UDPServer
+from ssl import PROTOCOL_TLS_SERVER, SSLContext
+import sys
 from threading import Thread
 
 class Handler(BaseHTTPRequestHandler):
@@ -124,9 +130,24 @@ class DatagramHandler(BaseRequestHandler):
         _, sock = self.request
         sock.sendto(self.client_address[0].encode(), self.client_address)
 
+class DNSHandler(BaseRequestHandler):
+    def handle(self):
+        query, sock = self.request
+        answer = b"\xc0\x0c\x00\x01\x00\x01\x00\x00\x00\x3c\x00\x04\xc0\x00\x02\x01"
+        header = query[:2] + b"\x81\x80\x00\x01\x00\x01\x00\x00\x00\x00"
+        sock.sendto(header + query[12:] + answer, self.client_address)
+
 for address in ('203.0.113.10', '203.0.113.11', '203.0.113.20'):
     datagrams = UDPServer((address, 8000), DatagramHandler)
     Thread(target=datagrams.serve_forever, daemon=True).start()
+dns = UDPServer(('1.1.1.1', 53), DNSHandler)
+Thread(target=dns.serve_forever, daemon=True).start()
+data = Path(sys.argv[1])
+context = SSLContext(PROTOCOL_TLS_SERVER)
+context.load_cert_chain(data / 'probe.crt', data / 'probe.key')
+https = HTTPServer(('8.8.8.8', 443), Handler)
+https.socket = context.wrap_socket(https.socket, server_side=True)
+Thread(target=https.serve_forever, daemon=True).start()
 HTTPServer(('0.0.0.0', 8000), Handler).serve_forever()
 PY
 service=$!
@@ -203,6 +224,41 @@ start_gateway
 snapshot=$(apm status) || { echo "$snapshot" >&2; exit 1; }
 grep -F 'Транзит: правила IPv4 загружены' <<< "$snapshot"
 grep -F 'Принудительный VPN: правило активно' <<< "$snapshot"
+[[ "$(apm gateway explain 203.0.113.10)" == *'→ DIRECT (обычный список,'* ]]
+[[ "$(apm gateway explain 203.0.113.11)" == *'→ VPN (принудительный VPN,'* ]]
+[[ "$(apm gateway explain 203.0.113.20)" == *'→ VPN (действие по умолчанию)' ]]
+[[ "$(apm gateway explain 169.254.1.1)" == *'→ BLOCK (link-local'* ]]
+if apm gateway explain 2001:db8::1 >/dev/null 2>&1; then exit 1; fi
+
+SSL_CERT_FILE="$work/probe.crt" apm diagnose --watch 1 | grep -F 'DNS=OK  HTTPS=OK'
+at "$exit_node" nft -f - <<'EOF'
+table ip test_probes {
+    chain forward {
+        type filter hook forward priority 0; policy accept;
+        iifname "awg-vps" ip daddr { 1.1.1.1, 8.8.8.8 } drop
+    }
+}
+EOF
+SSL_CERT_FILE="$work/probe.crt" apm diagnose --watch 8 > "$work/watch.log" &
+probe=$!
+for ((attempt=0; attempt<80; attempt++)); do
+    if grep -Fq 'DNS=таймаут  HTTPS=таймаут' "$work/watch.log"; then break; fi
+    sleep .05
+done
+grep -F 'DNS=таймаут  HTTPS=таймаут' "$work/watch.log"
+# The same HTTPS target remains reachable through the gateway host's WAN.
+[[ "$(at "$gateway" curl -qfsS --noproxy '*' --max-time 2 --cacert "$work/probe.crt" \
+    --resolve dns.google:443:8.8.8.8 https://dns.google/)" == 192.0.2.1 ]]
+at "$exit_node" nft delete table ip test_probes
+probe_result=0
+wait "$probe" || probe_result=$?
+probe=
+[[ "$probe_result" == 1 ]]
+grep -F 'DNS=OK  HTTPS=OK' "$work/watch.log"
+history=$(apm gateway history)
+[[ "$(grep -c 'Сбой:' <<< "$history")" == 2 ]]
+[[ "$history" != *'до конца проверки'* ]]
+
 expect_exit 10 192.0.2.1
 expect_exit 11 198.51.100.1
 expect_exit 20 198.51.100.1
@@ -218,10 +274,15 @@ blocked 20
 apm stop
 wait "$manager" || true
 manager=
+[[ -z "$(at "$gateway" ip -4 rule show pref 11001)" ]]
+if apm gateway explain 203.0.113.10 >/dev/null 2>&1; then exit 1; fi
+apm gateway history | grep -F 'Последний handshake'
 blocked 10
 
 write_config tunnel direct
 start_gateway
+[[ "$(apm gateway explain 203.0.113.10)" == *'→ VPN (обычный список,'* ]]
+[[ "$(apm gateway explain 203.0.113.20)" == *'→ DIRECT (действие по умолчанию)' ]]
 expect_exit 10 198.51.100.1
 expect_exit 20 192.0.2.1
 at "$gateway" ip -4 rule del pref 11000
@@ -235,6 +296,7 @@ manager=
 
 write_config block tunnel
 start_gateway
+[[ "$(apm gateway explain 203.0.113.10)" == *'→ BLOCK (обычный список,'* ]]
 blocked 10
 expect_exit 20 198.51.100.1
 kill -KILL "$manager"
@@ -291,4 +353,4 @@ apm stop
 wait "$manager" || true
 manager=
 blocked 10
-echo 'OK: two AWG tunnels, forced VPN precedence, TCP/UDP exit IPs, IPv6, link/rule loss, SIGKILL, stop and invalid CIDR sources'
+echo 'OK: two AWG tunnels, policy explanation, pinned probes and recovery history, forced VPN, TCP/UDP, IPv6, link/rule loss, SIGKILL, stop and invalid lists'

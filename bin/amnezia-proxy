@@ -55,6 +55,7 @@ apm ${VERSION}
   status      Показать состояние менеджера и настроенных компонентов
   test        Проверить доступность upstream-прокси
   diagnose    Проверить MTU, маршруты, handshake, HTTP и SOCKS
+  diagnose --watch [секунды]  Замерить DNS и HTTPS через исходящий VPN шлюза
   logs        Следить за логами менеджера и 3proxy в реальном времени
   run [--gui]  Запустить команду в изолированном sandbox (netns + bwrap);
                --gui пробрасывает дисплей/сессию/GPU для GUI-приложений
@@ -62,6 +63,8 @@ apm ${VERSION}
   config init [--gateway]  Создать конфиг, сохранив существующий файл
   config validate  Проверить конфиг без сети и изменения файлов
   gateway firewall  Вывести базовые правила nftables для шлюза
+  gateway explain <IPv4>  Показать действие активной политики для назначения
+  gateway history  Показать недавние замеры исходящего VPN
   help        Показать эту справку
 
 Опции:
@@ -126,9 +129,23 @@ main() {
         ( LOG_TO_FILE=0; load_config; echo "Конфиг корректен" )
         return $?
     fi
-    if [[ "$command" == gateway && $# == 1 && "$1" == firewall ]]; then
-        ( LOG_TO_FILE=0; load_config >/dev/null; (( GATEWAY_ON )) || die 'GATEWAY_ON выключен'; gateway_firewall )
-        return $?
+    if [[ "$command" == gateway ]]; then
+        case "$#:${1:-}" in
+            1:firewall)
+                ( LOG_TO_FILE=0; load_config >/dev/null; (( GATEWAY_ON )) || die 'GATEWAY_ON выключен'; gateway_firewall )
+                ;;
+            2:explain)
+                init_paths && do_gateway_explain "$2"
+                ;;
+            1:history)
+                init_paths && python3 "$PROJECT_ROOT/lib/gateway_diagnostics.py" history "$GATEWAY_HEALTH_FILE"
+                ;;
+            *)
+                echo 'Использование: apm gateway firewall | explain <IPv4> | history' >&2
+                return 2
+                ;;
+        esac
+        return "$?"
     fi
     if [[ "$command" == run ]]; then
         SANDBOX_GUI=0
@@ -139,7 +156,7 @@ main() {
         [[ $# -ge 1 ]] || { echo "Команда run требует команду агента" >&2; usage >&2; return 2; }
         if [[ "$1" == -- ]]; then shift; fi
         AGENT_CMD=("$@")
-    elif (( $# > 0 )); then
+    elif [[ "$command" != diagnose ]] && (( $# > 0 )); then
         echo "Лишние аргументы: $*" >&2
         return 2
     fi
@@ -181,7 +198,7 @@ main() {
             ;;
         status) do_status ;;
         test) do_test ;;
-        diagnose) do_diagnose ;;
+        diagnose) do_diagnose "$@" ;;
         logs) do_logs ;;
         run) do_run "${AGENT_CMD[@]}" ;;
     esac

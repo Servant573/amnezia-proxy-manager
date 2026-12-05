@@ -3,6 +3,7 @@
 GATEWAY_OWNED=0
 GATEWAY_ROUTE_TABLE=28642
 GATEWAY_RULE_PRIORITY=11000
+GATEWAY_PROBE_PRIORITY=11001
 GATEWAY_ROUTE_PROTO=242
 GATEWAY_TUNNEL_MARK=0x41504d01
 GATEWAY_DIRECT_MARK=0x41504d02
@@ -68,10 +69,15 @@ gateway_policy_rule() {
         lookup "$GATEWAY_ROUTE_TABLE" protocol "$GATEWAY_ROUTE_PROTO"
 }
 
+gateway_probe_rule() {
+    ip -N -4 rule show pref "$GATEWAY_PROBE_PRIORITY" iif lo oif "$1" \
+        lookup "$GATEWAY_ROUTE_TABLE" protocol "$GATEWAY_ROUTE_PROTO"
+}
+
 gateway_record() {
     local tmp
     tmp=$(mktemp "$RUNTIME_DIR/gateway.XXXXXX") || return 1
-    if ! printf '%s %s %s %s\n' "$SESSION_ID" "$gateway_boot" "$GATEWAY_INGRESS_IF" "$1" > "$tmp" ||
+    if ! printf '%s %s %s %s%s\n' "$SESSION_ID" "$gateway_boot" "$GATEWAY_INGRESS_IF" "$1" "${2:+ $2}" > "$tmp" ||
         ! mv -f -- "$tmp" "$GATEWAY_FILE"; then
         rm -f -- "$tmp"
         return 1
@@ -128,19 +134,23 @@ EOF
 }
 
 gateway_activate() {
-    local gateway_ingress_index wan_index tunnel_index gateway_boot rules routes prefixes="$1" force_prefixes="$2"
+    local gateway_ingress_index wan_index tunnel_index gateway_boot rules probe_rules routes prefixes="$1" force_prefixes="$2"
     gateway_ingress_index=$(interface_index "$GATEWAY_INGRESS_IF") || return 1
     wan_index=$(interface_index "$GATEWAY_WAN_IF") || return 1
     if (( VPN_ON )); then
         tunnel_index=$(interface_index "$WG_INTERFACE") || return 1
         rules=$(ip -4 rule show pref "$GATEWAY_RULE_PRIORITY") || return 1
+        probe_rules=$(ip -4 rule show pref "$GATEWAY_PROBE_PRIORITY") || return 1
         routes=$(gateway_routes) || return 1
-        [[ -z "$rules" && -z "$routes" ]] || die 'Таблица или приоритет маршрутизации шлюза уже заняты'
+        [[ -z "$rules$probe_rules$routes" ]] || die 'Таблица или приоритет маршрутизации шлюза уже заняты'
         gateway_boot=$(cat /proc/sys/kernel/random/boot_id) || return 1
-        gateway_record 1 || return 1
+        gateway_record 1 "$WG_INTERFACE" || return 1
         run_privileged ip -4 route add unreachable default metric 32767 table "$GATEWAY_ROUTE_TABLE" proto "$GATEWAY_ROUTE_PROTO" || return 1
         run_privileged ip -4 route add default dev "$WG_INTERFACE" table "$GATEWAY_ROUTE_TABLE" proto "$GATEWAY_ROUTE_PROTO" || return 1
         run_privileged ip -4 rule add pref "$GATEWAY_RULE_PRIORITY" iif "$GATEWAY_INGRESS_IF" fwmark "$GATEWAY_TUNNEL_MARK" \
+            lookup "$GATEWAY_ROUTE_TABLE" protocol "$GATEWAY_ROUTE_PROTO" || return 1
+        # Local diagnostic sockets are bound to this interface before connect.
+        run_privileged ip -4 rule add pref "$GATEWAY_PROBE_PRIORITY" iif lo oif "$WG_INTERFACE" \
             lookup "$GATEWAY_ROUTE_TABLE" protocol "$GATEWAY_ROUTE_PROTO" || return 1
     fi
     {
@@ -178,9 +188,10 @@ gateway_active_rules() {
 
 stop_gateway() {
     [[ -e "$GATEWAY_FILE" ]] || return 0
-    local owner boot ingress routed current_boot tables table rules routes
-    read -r owner boot ingress routed < "$GATEWAY_FILE" || return 1
+    local owner boot ingress routed egress current_boot tables table rules routes
+    read -r owner boot ingress routed egress < "$GATEWAY_FILE" || return 1
     [[ "$owner" =~ ^[0-9a-f-]{36}$ && "$boot" =~ ^[0-9a-f-]{36}$ && "$routed" =~ ^[01]$ ]] && valid_interface_name "$ingress" || return 1
+    [[ -z "$egress" ]] || valid_interface_name "$egress" || return 1
     current_boot=$(cat /proc/sys/kernel/random/boot_id) || return 1
     if [[ "$boot" == "$current_boot" ]]; then
         tables=$(run_privileged nft list tables) || return 1
@@ -202,6 +213,13 @@ stop_gateway() {
             fi
         fi
         if (( routed )); then
+            if [[ -n "$egress" ]]; then
+                rules=$(gateway_probe_rule "$egress") || return 1
+                if [[ -n "$rules" ]]; then
+                    run_privileged ip -4 rule del pref "$GATEWAY_PROBE_PRIORITY" iif lo oif "$egress" \
+                        lookup "$GATEWAY_ROUTE_TABLE" protocol "$GATEWAY_ROUTE_PROTO" || return 1
+                fi
+            fi
             rules=$(gateway_policy_rule "$ingress") || return 1
             if [[ -n "$rules" ]]; then
                 run_privileged ip -4 rule del pref "$GATEWAY_RULE_PRIORITY" iif "$ingress" fwmark "$GATEWAY_TUNNEL_MARK" \
