@@ -58,6 +58,7 @@ export ALL_PROXY=socks5h://127.0.0.1:8080
 | `diagnose --watch [секунды]` | Замер DNS и HTTPS через исходящий VPN шлюза |
 | `gateway explain <IPv4>` | Действие активной политики для назначения |
 | `gateway history` | Последние замеры и интервалы сбоев исходящего VPN |
+| `gateway snapshot` | Состояние шлюза и история замеров в JSON |
 | `test` | Проверка upstream-прокси |
 | `logs` | Просмотр логов |
 | `run [--gui] -- <команда>` | Запуск приложения в sandbox |

@@ -258,6 +258,25 @@ grep -F 'DNS=OK  HTTPS=OK' "$work/watch.log"
 history=$(apm gateway history)
 [[ "$(grep -c 'Сбой:' <<< "$history")" == 2 ]]
 [[ "$history" != *'до конца проверки'* ]]
+apm gateway snapshot > "$work/snapshot.json"
+python3 - "$work/snapshot.json" <<'PY'
+import json
+import sys
+
+with open(sys.argv[1]) as source:
+    snapshot = json.load(source)
+assert snapshot["phase"] == "ready"
+assert snapshot["policy"] == {"verified": True, "match": "direct", "default": "tunnel"}
+assert snapshot["ingress"]["interface"] == "awg-in"
+assert snapshot["wan"]["interface"] == "wan"
+vpn = snapshot["vpn"]
+assert vpn["routeVerified"] and vpn["handshake"] and vpn["link"]["mtu"] > 0
+record = vpn["history"][0]
+assert record["currentSession"]
+for probe in record["checks"].values():
+    assert 0 < probe["ok"] < probe["total"]
+    assert probe["incidents"][0]["recovered"] > probe["incidents"][0]["start"]
+PY
 
 expect_exit 10 192.0.2.1
 expect_exit 11 198.51.100.1
@@ -267,7 +286,19 @@ expect_exit 20 198.51.100.1
 [[ "$(datagram 20)" == 198.51.100.1 ]]
 [[ "$(at "$gateway" curl -qfsS --noproxy '*' --max-time 2 http://203.0.113.11:8000/)" == 192.0.2.1 ]]
 if at "$phone" ping -6 -q -c 1 -W 1 fd00:20::2 >/dev/null; then echo 'Обнаружен транзит IPv6' >&2; exit 1; fi
+
+# Losing one forwarding rule must invalidate readiness even while VPN still carries traffic.
+direct_handle=$(at "$gateway" nft -a list chain inet apm_gateway permit |
+    awk '/meta mark 0x41504d02.*accept .*# handle/ {print $NF}')
+at "$gateway" nft delete rule inet apm_gateway permit handle "$direct_handle"
+apm gateway snapshot | python3 -c 'import json, sys; s = json.load(sys.stdin); assert s["phase"] == "ready" and not s["policy"]["verified"]'
+blocked 10
+expect_exit 11 198.51.100.1
+at "$gateway" nft insert rule inet apm_gateway permit meta nfproto ipv4 iif awg-in oif wan meta mark 0x41504d02 counter accept
+apm gateway snapshot | python3 -c 'import json, sys; assert json.load(sys.stdin)["policy"]["verified"]'
+
 at "$gateway" ip link del awg-out
+apm gateway snapshot | python3 -c 'import json, sys; vpn = json.load(sys.stdin)["vpn"]; assert not vpn["routeVerified"] and vpn["link"] is None'
 expect_exit 10 192.0.2.1
 blocked 11
 blocked 20
@@ -320,6 +351,9 @@ start_gateway
 expect_exit 10 192.0.2.1
 blocked 20
 apm status | grep -F 'Транзит: правила IPv4 загружены'
+at "$gateway" nft flush chain inet apm_gateway permit
+apm gateway snapshot | python3 -c 'import json, sys; assert not json.load(sys.stdin)["policy"]["verified"]'
+blocked 10
 apm stop
 wait "$manager" || true
 manager=

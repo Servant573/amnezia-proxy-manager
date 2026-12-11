@@ -23,7 +23,7 @@ do_diagnose() {
         echo 'Маршрут диагностики отсутствует. Перезапустите APM, чтобы применить правила текущей версии.' >&2
         return 2
     fi
-    python3 "$PROJECT_ROOT/lib/gateway_diagnostics.py" watch "$WG_INTERFACE" "$seconds" "$GATEWAY_HEALTH_FILE"
+    python3 "$PROJECT_ROOT/lib/gateway_diagnostics.py" watch "$WG_INTERFACE" "$seconds" "$GATEWAY_HEALTH_FILE" "$SESSION_ID"
 }
 
 do_gateway_explain() {
@@ -38,6 +38,57 @@ do_gateway_explain() {
     run_privileged nft -j list table inet apm_gateway | \
         python3 "$PROJECT_ROOT/lib/gateway_diagnostics.py" explain "$1" "$SESSION_ID" "$GATEWAY_MATCH_ACTION" "$GATEWAY_DEFAULT_ACTION"
 }
+
+gateway_vpn_route() {
+    local route rule
+    route=$(ip -4 route show table "$GATEWAY_ROUTE_TABLE" dev "$WG_INTERFACE" 2>/dev/null) || return 1
+    rule=$(gateway_policy_rule "$GATEWAY_INGRESS_IF" 2>/dev/null) || return 1
+    [[ -n "$rule" && "${route%% *}" == default && "$route" != *linkdown* ]] || return 1
+    printf '%s\n' "$route"
+}
+
+do_gateway_snapshot() (
+    LOG_TO_FILE=0
+    local phase=unconfigured policy=0 route=0 tunnel=0 session="" owner_iface index boot action
+    GATEWAY_ON=0
+    if [[ -e "$SESSION_FILE" ]]; then
+        session_load || die 'Повреждено состояние сессии'
+        if (( GATEWAY_ON )); then
+            phase=stopped
+            if is_manager_running; then phase="$SESSION_PHASE"; fi
+        fi
+    elif [[ -f "$CONFIG_FILE" ]]; then
+        load_config >/dev/null
+        if (( GATEWAY_ON )); then phase=stopped; fi
+    fi
+    if (( GATEWAY_ON )); then
+        valid_interface_name "$GATEWAY_INGRESS_IF" && valid_interface_name "$GATEWAY_WAN_IF" ||
+            die 'Некорректные интерфейсы шлюза'
+        if (( VPN_ON )); then valid_interface_name "$WG_INTERFACE" || die 'Некорректный интерфейс VPN'; fi
+        for action in "$GATEWAY_MATCH_ACTION" "$GATEWAY_DEFAULT_ACTION"; do
+            case "$action" in direct|tunnel|block) ;; *) die 'Некорректное действие шлюза' ;; esac
+        done
+    fi
+    if [[ "$phase" == ready ]]; then
+        session="$SESSION_ID"
+        if [[ -r "$GATEWAY_FILE" ]] && gateway_active_rules >/dev/null 2>&1; then policy=1; fi
+        if (( VPN_ON )) && [[ -r "$TUNNEL_OWNER_FILE" ]] &&
+            read -r owner_iface index boot < "$TUNNEL_OWNER_FILE" &&
+            [[ "$owner_iface" == "$WG_INTERFACE" && "$boot" == "$(< /proc/sys/kernel/random/boot_id)" &&
+               "$index" =~ ^[1-9][0-9]*$ && "$(interface_index "$WG_INTERFACE" 2>/dev/null)" == "$index" ]]; then
+            tunnel=1
+            if (( policy )) && gateway_vpn_route >/dev/null; then route=1; fi
+        fi
+    fi
+    if (( ! GATEWAY_ON )); then
+        GATEWAY_INGRESS_IF="" GATEWAY_WAN_IF="" WG_INTERFACE="" GATEWAY_MATCH_ACTION="" GATEWAY_DEFAULT_ACTION=""
+    elif (( ! VPN_ON )); then
+        WG_INTERFACE=""
+    fi
+    python3 "$PROJECT_ROOT/lib/gateway_diagnostics.py" snapshot "$GATEWAY_HEALTH_FILE" "$phase" "$session" \
+        "$policy" "$tunnel" "$route" "$GATEWAY_INGRESS_IF" "$GATEWAY_WAN_IF" "$WG_INTERFACE" \
+        "$GATEWAY_MATCH_ACTION" "$GATEWAY_DEFAULT_ACTION"
+)
 
 do_test() {
     load_config
@@ -60,7 +111,7 @@ do_test() {
 diagnose_runtime() {
     local mode="$1" failures=0 unknown=0 config_result owner_iface owner_index owner_boot
     local route actual_endpoint latest now age endpoint_output owned=0 proxy_ready=0 guard_status
-    local actual recommended line policy_rule gateway_rules
+    local actual recommended line gateway_rules
     # Endpoint is filled only by successful inspection of the running peer.
     ENDPOINT_IPS=""
     PUBLIC_KEY=""
@@ -170,9 +221,7 @@ diagnose_runtime() {
                 fi
             fi
             if (( VPN_ON )); then
-                route=$(ip -4 route show table "$GATEWAY_ROUTE_TABLE" dev "$WG_INTERFACE" 2>/dev/null || true)
-                policy_rule=$(gateway_policy_rule "$GATEWAY_INGRESS_IF" 2>/dev/null || true)
-                if [[ -n "$policy_rule" && "${route%% *}" == default && "$route" != *linkdown* ]]; then echo "Маршрут шлюза: $route"
+                if route=$(gateway_vpn_route); then echo "Маршрут шлюза: $route"
                 else echo 'Маршрут шлюза: FAIL'; failures=$((failures + 1)); fi
             fi
         else

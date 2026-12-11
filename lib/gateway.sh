@@ -113,11 +113,11 @@ gateway_classify_rule() {
 }
 
 gateway_egress_rules() {
-    local interface="$1" mark="$2" action="$3" reply_match=''
-    local reply_rule="add rule inet apm_gateway permit meta nfproto ipv4 meta iif $interface meta oif $gateway_ingress_index ct direction reply ct state established,related"
+    local ingress="$1" interface="$2" mark="$3" action="$4" reply_match=''
+    local reply_rule="add rule inet apm_gateway permit meta nfproto ipv4 iif $interface oif $ingress ct direction reply ct state established,related"
     cat <<EOF
-add rule inet apm_gateway permit meta nfproto ipv4 meta iif $gateway_ingress_index meta oif $interface meta mark $mark counter accept
-add rule inet apm_gateway source_nat meta iif $gateway_ingress_index meta oif $interface meta mark $mark masquerade
+add rule inet apm_gateway permit meta nfproto ipv4 iif $ingress oif $interface meta mark $mark counter accept
+add rule inet apm_gateway source_nat iif $ingress oif $interface meta mark $mark masquerade
 EOF
     if [[ -n "$force_prefixes" && "$action" == tunnel ]]; then
         printf '%s ct original ip daddr @force_tunnel counter accept\n' "$reply_rule"
@@ -131,6 +131,14 @@ EOF
         if [[ -n "$force_prefixes" ]]; then reply_match+=' ct original ip daddr != @force_tunnel'; fi
         printf '%s %s counter accept\n' "$reply_rule" "$reply_match"
     fi
+}
+
+gateway_egress_policy() {
+    local ingress="$1" wan="$2" tunnel="$3"
+    if [[ "$GATEWAY_MATCH_ACTION" == direct || "$GATEWAY_DEFAULT_ACTION" == direct ]]; then
+        gateway_egress_rules "$ingress" "$wan" "$GATEWAY_DIRECT_MARK" direct
+    fi
+    if (( VPN_ON )); then gateway_egress_rules "$ingress" "$tunnel" "$GATEWAY_TUNNEL_MARK" tunnel; fi
 }
 
 gateway_activate() {
@@ -170,19 +178,42 @@ EOF
             gateway_classify_rule 'ip daddr @destinations' "$GATEWAY_MATCH_ACTION"
         fi
         gateway_classify_rule 'meta nfproto ipv4' "$GATEWAY_DEFAULT_ACTION"
-        if [[ "$GATEWAY_MATCH_ACTION" == direct || "$GATEWAY_DEFAULT_ACTION" == direct ]]; then
-            gateway_egress_rules "$wan_index" "$GATEWAY_DIRECT_MARK" direct
-        fi
-        if (( VPN_ON )); then gateway_egress_rules "$tunnel_index" "$GATEWAY_TUNNEL_MARK" tunnel; fi
+        gateway_egress_policy "$gateway_ingress_index" "$wan_index" "${tunnel_index:-}"
     } | run_privileged nft -f -
+}
+
+gateway_chain_body() {
+    awk -v chain="$1" '
+        $1 == "chain" && $2 == chain && $3 == "{" { inside = 1; next }
+        inside && $1 == "}" { complete = 1; exit }
+        inside { print }
+        END { if (!complete) exit 1 }
+    '
+}
+
+gateway_forwarding_rules_active() {
+    local table="$1" actual expected force_prefixes=''
+    actual=$(gateway_chain_body forward <<< "$table") || return 1
+    expected=$(gateway_firewall | gateway_chain_body forward) || return 1
+    [[ "${actual//[[:space:]]/}" == "${expected//[[:space:]]/}" ]] || return 1
+
+    if [[ "$table" == *'set force_tunnel {'* ]] ||
+        { (( VPN_ON )) && [[ "$GATEWAY_MATCH_ACTION" != tunnel && "$GATEWAY_DEFAULT_ACTION" != tunnel ]]; }; then
+        force_prefixes=1
+    fi
+    actual=$(gateway_chain_body permit <<< "$table") || return 1
+    expected=$(gateway_egress_policy "\"$GATEWAY_INGRESS_IF\"" "\"$GATEWAY_WAN_IF\"" "\"$WG_INTERFACE\"" |
+        sed -n 's/^add rule inet apm_gateway permit //p') || return 1
+    [[ "${actual//[[:space:]]/}" == "${expected//[[:space:]]/}" ]]
 }
 
 gateway_active_rules() {
     local owner table
     read -r owner _ < "$GATEWAY_FILE" || return 1
     [[ "$owner" == "$SESSION_ID" ]] || return 1
-    table=$(run_privileged nft -t list table inet apm_gateway) || return 1
+    table=$(run_privileged nft -s -y -t list table inet apm_gateway) || return 1
     [[ "$table" == *"comment \"apm-$owner\""* && "$table" == *'chain classify {'* && "$table" == *'chain source_nat {'* ]] || return 1
+    gateway_forwarding_rules_active "$table" || return 1
     printf '%s\n' "$table"
 }
 

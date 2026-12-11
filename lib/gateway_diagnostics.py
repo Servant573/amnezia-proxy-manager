@@ -144,6 +144,71 @@ def read_history(path):
     return records
 
 
+def snapshot_history(path, interface, session):
+    if not interface:
+        return []
+    try:
+        if path.is_symlink() or (path.exists() and not path.is_file()):
+            raise ValueError("Небезопасный файл истории")
+        return [
+            {
+                "start": float(record["start"]),
+                "end": float(record["end"]),
+                "currentSession": bool(session and record.get("session") == session),
+                "checks": {
+                    protocol: {
+                        "ok": int(stats["ok"]),
+                        "total": int(stats["total"]),
+                        "incidents": [
+                            {
+                                "start": float(item["start"]),
+                                "recovered": float(item["recovered"]) if item["recovered"] is not None else None,
+                            }
+                            for item in stats["incidents"]
+                        ],
+                    }
+                    for protocol, stats in record["checks"].items() if protocol in ("DNS", "HTTPS")
+                },
+            }
+            for record in reversed(read_history(path)[-HISTORY_LIMIT:]) if record["interface"] == interface
+        ]
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        return None
+
+
+def snapshot_link(interface):
+    if not interface:
+        return None
+    try:
+        result = subprocess.run(["ip", "-j", "-s", "link", "show", "dev", interface],
+                                capture_output=True, check=True, timeout=2)
+        link, = json.loads(result.stdout)
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return None
+    counters = link.get("stats64", link.get("stats", {}))
+    return {"up": "UP" in link["flags"], "mtu": link["mtu"],
+            "rx": counters.get("rx", {}).get("bytes"), "tx": counters.get("tx", {}).get("bytes")}
+
+
+def snapshot(path, phase, session, policy, tunnel, route, ingress, wan, interface, match_action, default_action):
+    payload = {
+        "version": 1,
+        "observedAt": time.time(),
+        "phase": phase,
+        "policy": {"verified": policy == "1", "match": match_action or None, "default": default_action or None},
+        "ingress": {"interface": ingress or None, "link": snapshot_link(ingress)},
+        "wan": {"interface": wan or None, "link": snapshot_link(wan)},
+        "vpn": {
+            "interface": interface or None,
+            "link": snapshot_link(interface) if tunnel == "1" else None,
+            "routeVerified": route == "1",
+            "handshake": latest_handshake(interface) if tunnel == "1" else None,
+            "history": snapshot_history(Path(path), interface, session),
+        },
+    }
+    print(json.dumps(payload, allow_nan=False))
+
+
 def write_history(path, record):
     with path.with_suffix(".lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
@@ -170,7 +235,7 @@ def print_record(record):
     print(f'  Последний handshake: {utc(last) if last else "неизвестен"}')
 
 
-def watch(interface, seconds, path):
+def watch(interface, seconds, path, session):
     index = socket.if_nametoindex(interface)
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
         bind_probe(sock, interface, index)
@@ -204,7 +269,7 @@ def watch(interface, seconds, path):
                 results.append(f"{protocol}={'OK' if error is None else error}")
             print(f"{utc(stamp)}  " + "  ".join(results), flush=True)
             time.sleep(max(0, min(deadline, next_sample) - time.monotonic()))
-    record = {"start": start, "end": time.time(), "interface": interface,
+    record = {"start": start, "end": time.time(), "interface": interface, "session": session,
               "checks": checks, "handshake": latest_handshake(interface)}
     write_history(path, record)
     print_record(record)
@@ -215,9 +280,11 @@ def main(args):
     mode, *values = args
     if mode == "explain":
         explain(*values)
+    elif mode == "snapshot":
+        snapshot(*values)
     elif mode == "watch":
-        interface, seconds, path = values
-        return watch(interface, int(seconds), Path(path))
+        interface, seconds, path, session = values
+        return watch(interface, int(seconds), Path(path), session)
     elif mode == "history":
         records = read_history(Path(values[0]))
         if not records:

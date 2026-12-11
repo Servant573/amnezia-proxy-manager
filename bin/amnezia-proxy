@@ -65,6 +65,7 @@ apm ${VERSION}
   gateway firewall  Вывести базовые правила nftables для шлюза
   gateway explain <IPv4>  Показать действие активной политики для назначения
   gateway history  Показать недавние замеры исходящего VPN
+  gateway snapshot  Вывести состояние и замеры шлюза в JSON
   help        Показать эту справку
 
 Опции:
@@ -140,8 +141,11 @@ main() {
             1:history)
                 init_paths && python3 "$PROJECT_ROOT/lib/gateway_diagnostics.py" history "$GATEWAY_HEALTH_FILE"
                 ;;
+            1:snapshot)
+                do_gateway_snapshot
+                ;;
             *)
-                echo 'Использование: apm gateway firewall | explain <IPv4> | history' >&2
+                echo 'Использование: apm gateway firewall | explain <IPv4> | history | snapshot' >&2
                 return 2
                 ;;
         esac
