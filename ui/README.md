@@ -41,9 +41,15 @@ MTU после сохранения параметров связи.
 При повторном открытии предпросмотра введите профиль заново. Для файла с
 профилем задайте права `chmod 600 apm-gateway.conf`.
 
+## Запуск из релизной установки
+
+После `make install` запустите `apm ui` и откройте `http://127.0.0.1:4174/`.
+Для отдельного конфига используйте `apm --config /path/to/apm.conf ui`.
+Доступ с другой машины возможен через SSH-туннель на локальный порт панели.
+
 ## Запуск для разработки
 
-Сборка проверена на Node.js 24.
+Сборка проверена на Node.js 24. Для разработки используйте Vite.
 
 ```bash
 cd ui
@@ -51,25 +57,21 @@ npm ci
 npm run dev
 ```
 
-Vite в режиме разработки показывает демонстрационные данные. Для запуска с
-реальными данными из корня проекта выполните следующие команды.
+Vite показывает демонстрационные данные. Для запуска с реальными данными
+из checkout выполните следующие команды.
 
 ```bash
-npm --prefix ui run build
-python3 ui/serve.py
+make ui-build
+./apm ui
 ```
 
-Откройте `http://127.0.0.1:4174/`. Сервер запускается от пользователя сессии APM
-и читает те же конфиг и каталоги состояния. Для отдельного конфига передайте
-`--config /path/to/apm.conf`. Доступ с другой машины возможен через SSH-туннель
-на локальный порт панели.
+Сервер запускается от пользователя сессии APM и читает её конфиг и каталоги
+состояния.
 
 Данные доступны через `apm gateway snapshot` и `GET /api/gateway`. Для проверки
 предпросмотра используется `POST /api/config/validate` с адреса локальной панели.
 Замер запускается из CLI командой `apm diagnose --watch 90`. Панель обновляет
 снимок автоматически. Для демо в собранной версии откройте `/?demo=1`.
-
-[Задача интерфейса](../docs/tasks/GATEWAY_UI.md)
 
 ## Пробное применение на первом VPS
 
@@ -82,8 +84,8 @@ python3 ui/serve.py
 Если вы правили файл вручную, запустите службу с этой версией файла перед
 следующим пробным применением.
 
-Пример `~/.config/systemd/user/apm-gateway.service` для checkout в
-`~/amnezia-proxy-manager` и стандартного пути конфига. Строка `ExecStartPre`
+Пример `~/.config/systemd/user/apm-gateway.service` для пользовательской
+установки и стандартного пути конфига. Строка `ExecStartPre`
 фиксирует версию, с которой запускается шлюз, для последующего отката. Подставьте ваши
 абсолютные пути, если они отличаются. При переходе с ручного APM сначала
 остановите прежний процесс командой `apm stop`, затем запустите службу.
@@ -94,8 +96,8 @@ Description=APM gateway
 
 [Service]
 Type=exec
-ExecStartPre=/usr/bin/python3 %h/amnezia-proxy-manager/ui/gateway_apply.py recover %h/.config/amnezia-proxy-manager/config
-ExecStart=%h/amnezia-proxy-manager/apm --config %h/.config/amnezia-proxy-manager/config start
+ExecStartPre=%h/.local/bin/apm --config %h/.config/amnezia-proxy-manager/config ui recover
+ExecStart=%h/.local/bin/apm --config %h/.config/amnezia-proxy-manager/config start
 KillMode=mixed
 TimeoutStopSec=90s
 
@@ -120,8 +122,7 @@ linger для владельца службы через `loginctl enable-linger
 apm_config="$HOME/.config/amnezia-proxy-manager/config"
 apm_token="$HOME/.config/amnezia-proxy-manager/ui-token"
 (umask 077; set -o noclobber; python3 -c 'import secrets; print(secrets.token_urlsafe(32))' > "$apm_token")
-npm --prefix ui run build
-python3 ui/serve.py --config "$apm_config" --apply-token-file "$apm_token"
+apm --config "$apm_config" ui --apply-token-file "$apm_token"
 ```
 
 В браузере войдите как `apm` с паролем из файла. В «Черновик → Конфиг APM»

@@ -14,7 +14,10 @@ import time
 import uuid
 
 
-APM = Path(__file__).resolve().parents[1] / "apm"
+UI_ROOT = Path(__file__).resolve().parent
+APM = UI_ROOT.parent / "apm"
+if not APM.is_file():
+    APM = UI_ROOT.parent.parent / "apm"
 SERVICE = "apm-gateway.service"
 START_SECONDS = 150
 CONFIRM_SECONDS = 90

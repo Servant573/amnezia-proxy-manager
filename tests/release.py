@@ -11,13 +11,14 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'scripts'))
-from install import EXECUTABLES, FILES  # noqa: E402
+from install import EXECUTABLES, FILES, PANEL_FILES  # noqa: E402
 
 with tempfile.TemporaryDirectory() as directory:
     base = Path(directory)
     source = base / 'source'
-    names = set(FILES.values()) | {'Makefile', 'scripts/install.py', 'scripts/release.py',
-                                  'scripts/install-gateway.sh', 'LICENSE', 'CHANGELOG.md'}
+    names = set(FILES.values()) | set(PANEL_FILES.values()) | {
+        'Makefile', 'scripts/install.py', 'scripts/release.py', 'scripts/install-gateway.sh', 'LICENSE', 'CHANGELOG.md',
+    }
     assert not any('REVIEW' in name or 'AUDIT' in name or name.startswith('docs/tasks/') for name in names)
     for name in names:
         out = source / name
@@ -102,6 +103,16 @@ with tempfile.TemporaryDirectory() as directory:
                             env=env, cwd=base, capture_output=True, text=True)
     assert result.returncode == 0, result
     assert gateway_config.read_bytes() == (tree / 'config.gateway.example').read_bytes()
+    result = subprocess.run([app, 'ui', '--help'], env=env, cwd=base, capture_output=True, text=True)
+    assert result.returncode == 0 and '--apply-token-file' in result.stdout, result
+    result = subprocess.run([app, '--config', gateway_config, 'ui', 'recover'],
+                            env=env, cwd=base, capture_output=True, text=True)
+    assert result.returncode == 0, result
+    revision = base / '.gateway.conf.apm-apply/started.sha256'
+    assert revision.read_text() == hashlib.sha256(gateway_config.read_bytes()).hexdigest()
+    installed = base / 'installed/libexec/amnezia-proxy-manager/current'
+    for dest, name in PANEL_FILES.items():
+        assert (installed / dest).read_bytes() == (tree / name).read_bytes()
     metadata = base / 'installed/share/doc/amnezia-proxy-manager'
     assert (metadata / 'LICENSE').read_bytes() == (tree / 'LICENSE').read_bytes()
     make('uninstall', cwd=tree)

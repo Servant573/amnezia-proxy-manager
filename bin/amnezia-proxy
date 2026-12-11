@@ -6,7 +6,7 @@ if (( BASH_VERSINFO[0] < 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] < 1) ))
     exit 2
 fi
 
-VERSION="0.6.0"
+VERSION="0.7.0"
 PROJECT_ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
 
 # shellcheck source=../lib/paths.sh
@@ -66,6 +66,8 @@ apm ${VERSION}
   gateway explain <IPv4>  Показать действие активной политики для назначения
   gateway history  Показать недавние замеры исходящего VPN
   gateway snapshot  Вывести состояние и замеры шлюза в JSON
+  ui [--port ПОРТ] [--apply-token-file ПУТЬ]  Запустить веб-панель шлюза
+  ui recover  Восстановить конфиг перед запуском шлюза после прерванного применения
   help        Показать эту справку
 
 Опции:
@@ -129,6 +131,16 @@ main() {
     if [[ "$command" == config && $# == 1 && "$1" == validate ]]; then
         ( LOG_TO_FILE=0; load_config; echo "Конфиг корректен" )
         return $?
+    fi
+    if [[ "$command" == ui ]]; then
+        local ui_dir="$PROJECT_ROOT/lib/ui"
+        [[ -f "$ui_dir/serve.py" ]] || ui_dir="$PROJECT_ROOT/ui"
+        [[ -f "$ui_dir/serve.py" ]] || { echo 'Веб-панель отсутствует. Установите APM из релизного архива.' >&2; return 2; }
+        command -v python3 >/dev/null 2>&1 || { echo 'Для веб-панели требуется Python 3' >&2; return 2; }
+        if [[ "$#" == 1 && "$1" == recover ]]; then
+            exec python3 -B "$ui_dir/gateway_apply.py" recover "$CONFIG_FILE"
+        fi
+        exec python3 -B "$ui_dir/serve.py" --config "$CONFIG_FILE" "$@"
     fi
     if [[ "$command" == gateway ]]; then
         case "$#:${1:-}" in

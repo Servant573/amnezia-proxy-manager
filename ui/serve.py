@@ -11,10 +11,9 @@ import secrets
 import subprocess
 from tempfile import NamedTemporaryFile
 
-from gateway_apply import ApplyError, GatewayApply, config_hash, private_read
+from gateway_apply import APM, UI_ROOT, ApplyError, GatewayApply, config_hash, private_read
 
 
-ROOT = Path(__file__).resolve().parent
 LOOPBACK = "127.0.0.1"
 MAX_CONFIG_REQUEST = 256 * 1024
 
@@ -24,7 +23,7 @@ def validate_preview(config):
         temporary.write(config)
         temporary.flush()
         result = subprocess.run(
-            [str(ROOT.parent / "apm"), "--config", temporary.name, "config", "validate"],
+            [str(APM), "--config", temporary.name, "config", "validate"],
             capture_output=True, encoding="utf-8", errors="replace", timeout=10,
         )
     if result.returncode == 0:
@@ -40,11 +39,11 @@ def main():
     parser.add_argument("--port", type=int, default=4174)
     parser.add_argument("--apply-token-file", type=Path, help="приватный файл с паролем панели для применения конфигов")
     options = parser.parse_args()
-    dist = ROOT / "dist"
+    dist = UI_ROOT / "dist"
     index = dist / "index.html"
     if not index.is_file() or not (dist / "assets").is_dir():
-        parser.error("Сначала соберите интерфейс командой npm run build")
-    command = [str(ROOT.parent / "apm")]
+        parser.error("Соберите панель командой make ui-build или используйте релизный архив.")
+    command = [str(APM)]
     if options.config:
         command.extend(["--config", str(options.config.resolve())])
     command.extend(["gateway", "snapshot"])

@@ -35,7 +35,8 @@ bash scripts/install-gateway.sh online
 
 2. Перенесите `target-vps` на Ubuntu 24.04 amd64 с доступом к репозиториям и
    установленными `curl`, `ca-certificates`, `gpg`, `make` и `python3`. Из
-   checkout или распакованного архива APM соберите комплект.
+   распакованного релизного архива APM соберите комплект. При сборке из
+   checkout сначала соберите панель командой `make ui-build` с Node.js 24.
 
    ```bash
    bash scripts/install-gateway.sh bundle /path/to/target-vps apm-gateway-bundle
@@ -76,6 +77,11 @@ apm --version
 созданный файл, затем `config validate` и `doctor` (`doctor --sandbox` для GUI/run).
 Установка сама не создаёт конфиг, не запускает VPN и не устанавливает зависимости.
 Работа непосредственно из checkout через `./apm` сохраняется.
+
+Готовая веб-панель устанавливается вместе с релизным архивом. Запустите
+`apm ui` и откройте `http://127.0.0.1:4174/`. Для установки панели из checkout
+выполните `make ui-build` перед `make install`.
+[Настройка применения с откатом](../ui/README.md#пробное-применение-на-первом-vps)
 
 ## Системная установка
 

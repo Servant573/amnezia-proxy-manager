@@ -10,15 +10,18 @@ import re
 import tarfile
 import tempfile
 
-from install import EXECUTABLES, FILES, ROOT
+from install import EXECUTABLES, FILES, PANEL_FILES, ROOT
 
 
 def build():
     epoch = int(os.environ.get('SOURCE_DATE_EPOCH', '0'))
     if not 0 <= epoch <= 4294967295:
         raise ValueError('SOURCE_DATE_EPOCH должен быть от 0 до 4294967295')
-    names = set(FILES.values()) | {'Makefile', 'scripts/install.py', 'scripts/release.py',
-                                  'scripts/install-gateway.sh', 'LICENSE', 'CHANGELOG.md'}
+    if not (ROOT / 'ui/dist/index.html').is_file():
+        raise ValueError('Не собрана панель. Выполните make ui-build в исходном репозитории.')
+    names = set(FILES.values()) | set(PANEL_FILES.values()) | {
+        'Makefile', 'scripts/install.py', 'scripts/release.py', 'scripts/install-gateway.sh', 'LICENSE', 'CHANGELOG.md',
+    }
     payload = {}
     for name in sorted(names):
         path = ROOT / name

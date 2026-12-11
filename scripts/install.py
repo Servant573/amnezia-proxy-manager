@@ -31,6 +31,11 @@ FILES = {dest: source for source, dest in FILES.items()}
 FILES['share/doc/LICENSE'] = 'LICENSE'
 FILES['share/doc/CHANGELOG.md'] = 'CHANGELOG.md'
 FILES['share/doc/config.example'] = 'config.example'
+PANEL_FILES = {f'lib/ui/{name}': f'ui/{name}' for name in (
+    'serve.py', 'gateway_apply.py', 'dist/index.html', 'dist/assets/panel.js', 'dist/assets/panel.css',
+)}
+PANEL_FILES.update({'share/doc/ui/README.md': 'ui/README.md',
+                    'share/doc/ui/THIRD_PARTY_LICENSES.md': 'ui/dist/THIRD_PARTY_LICENSES.md'})
 EXECUTABLES = {'apm', 'apm-gui', 'amnezia-proxy-manager', 'bin/amnezia-proxy', 'bin/amnezia-proxy-gui'}
 
 
@@ -202,7 +207,8 @@ def main():
             shutil.rmtree(base)
             print('Программа удалена; пользовательские конфиги и данные сохранены')
             return
-        hashes = {dest: digest(ROOT / source) for dest, source in FILES.items()}
+        files = FILES | PANEL_FILES if (ROOT / 'ui/dist/index.html').is_file() else FILES
+        hashes = {dest: digest(ROOT / source) for dest, source in files.items()}
         release_id = hashlib.sha256(json.dumps(hashes, sort_keys=True).encode()).hexdigest()[:20]
         created = []
         made_base = not installed
@@ -214,7 +220,7 @@ def main():
                 (base / '.managed').chmod(0o644)
             temporary = Path(tempfile.mkdtemp(prefix='.install-', dir=base))
             temporary.chmod(0o755)
-            for dest, source in FILES.items():
+            for dest, source in files.items():
                 out = temporary / dest
                 out.parent.mkdir(parents=True, exist_ok=True, mode=0o755)
                 shutil.copyfile(ROOT / source, out)

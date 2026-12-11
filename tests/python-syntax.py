@@ -32,6 +32,8 @@ for directory in ('lib', 'scripts', 'tests'):
     for path in sorted((ROOT / directory).rglob('*.py')):
         if '__pycache__' not in path.parts:
             check(path.read_text(), str(path))
+for path in sorted((ROOT / 'ui').glob('*.py')):
+    check(path.read_text(), str(path))
 try:
     check("print(f'{target / 'apm'}')", '<regression>')
 except SyntaxError:

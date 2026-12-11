@@ -72,6 +72,14 @@ jobs:
           persist-credentials: false
       - name: Check Python 3.11 syntax compatibility
         run: python3 tests/python-syntax.py
+      - name: Install Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24.22.1'
+      - name: Build gateway UI
+        run: make ui-build
+      - name: Test confirmed gateway changes
+        run: python3 tests/gateway-ui-apply.py
       - name: Verify reproducible archive and installation
         env:
           XDG_CONFIG_HOME: ${{ runner.temp }}/unrelated-xdg-config
