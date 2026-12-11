@@ -1,0 +1,220 @@
+"""Serve the built gateway UI, snapshots and offline config checks on loopback."""
+import argparse
+import base64
+import hmac
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+import mimetypes
+from pathlib import Path
+import re
+import secrets
+import subprocess
+from tempfile import NamedTemporaryFile
+
+from gateway_apply import ApplyError, GatewayApply, config_hash, private_read
+
+
+ROOT = Path(__file__).resolve().parent
+LOOPBACK = "127.0.0.1"
+MAX_CONFIG_REQUEST = 256 * 1024
+
+
+def validate_preview(config):
+    with NamedTemporaryFile(prefix="apm-preview-", suffix=".conf") as temporary:
+        temporary.write(config)
+        temporary.flush()
+        result = subprocess.run(
+            [str(ROOT.parent / "apm"), "--config", temporary.name, "config", "validate"],
+            capture_output=True, encoding="utf-8", errors="replace", timeout=10,
+        )
+    if result.returncode == 0:
+        return {"valid": True, "message": "Конфиг корректен по версии APM."}
+    errors = [line.split(" [ERR]", 1)[1].strip()
+              for line in result.stdout.splitlines() if " [ERR]" in line]
+    return {"valid": False, "message": errors[-1] if errors else "APM отклонил конфиг."}
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--config", type=Path, help="конфиг APM")
+    parser.add_argument("--port", type=int, default=4174)
+    parser.add_argument("--apply-token-file", type=Path, help="приватный файл с паролем панели для применения конфигов")
+    options = parser.parse_args()
+    dist = ROOT / "dist"
+    index = dist / "index.html"
+    if not index.is_file() or not (dist / "assets").is_dir():
+        parser.error("Сначала соберите интерфейс командой npm run build")
+    command = [str(ROOT.parent / "apm")]
+    if options.config:
+        command.extend(["--config", str(options.config.resolve())])
+    command.extend(["gateway", "snapshot"])
+    apply = None
+    credentials = b""
+    signing_key = secrets.token_bytes(32)
+    if options.apply_token_file:
+        if not options.config:
+            parser.error("Для применения укажите явный путь --config.")
+        try:
+            token = private_read(options.apply_token_file).strip()
+            if not re.fullmatch(rb"[A-Za-z0-9_-]{32,128}", token):
+                raise ApplyError("В файле должен быть случайный URL-safe пароль длиной от 32 символов.")
+            if options.apply_token_file.resolve() == options.config.resolve():
+                raise ApplyError("Выберите отдельный файл для пароля панели.")
+            apply = GatewayApply(options.config)
+        except (ApplyError, OSError) as error:
+            parser.error(str(error))
+        credentials = b"Basic " + base64.b64encode(b"apm:" + token)
+
+    def ticket_for(data, revision):
+        return hmac.digest(signing_key, (revision + config_hash(data)).encode(), "sha256").hex()
+
+    class Handler(BaseHTTPRequestHandler):
+        def respond(self, status, content_type, body):
+            self.send_response(status)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("X-Frame-Options", "DENY")
+            self.end_headers()
+            self.wfile.write(body)
+
+        def local_host(self):
+            return re.fullmatch(r"(?:127\.0\.0\.1|localhost)(?::[0-9]{1,5})?", self.headers.get("Host", ""))
+
+        def respond_json(self, status, value):
+            self.respond(status, "application/json", json.dumps(value).encode())
+
+        def authorized(self):
+            if apply is None or hmac.compare_digest(self.headers.get("Authorization", "").encode(), credentials):
+                return True
+            self.send_response(401)
+            self.send_header("WWW-Authenticate", 'Basic realm="APM gateway"')
+            self.send_header("Content-Length", "0")
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            return False
+
+        def do_POST(self):
+            if not self.local_host() or self.headers.get("Origin") != "http://" + self.headers["Host"]:
+                self.send_error(403)
+                return
+            if not self.authorized():
+                return
+            if self.path != "/api/config/validate" and (
+                    apply is None or self.path not in {"/api/config/apply", "/api/config/decision"}):
+                self.send_error(404)
+                return
+            if self.headers.get_content_type() != "application/json":
+                self.send_error(415)
+                return
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+            except ValueError:
+                self.send_error(400)
+                return
+            if not 0 < length <= MAX_CONFIG_REQUEST:
+                self.send_error(413 if length > MAX_CONFIG_REQUEST else 400)
+                return
+            self.connection.settimeout(8)
+            try:
+                payload = json.loads(self.rfile.read(length))
+            except (ValueError, RecursionError):
+                self.send_error(400)
+                return
+            except TimeoutError:
+                self.send_error(408)
+                return
+            if not isinstance(payload, dict):
+                self.send_error(400)
+                return
+            if self.path == "/api/config/decision":
+                decision, trial = payload.get("decision"), payload.get("id")
+                if decision not in ("keep", "rollback") or not isinstance(trial, str):
+                    self.send_error(400)
+                    return
+                try:
+                    apply.decide(trial, decision)
+                    self.respond_json(200, apply.public_state())
+                except ApplyError as error:
+                    self.respond_json(409, {"message": str(error)})
+                except (OSError, ValueError):
+                    self.send_error(503)
+                return
+            config = payload.get("config")
+            if not isinstance(config, str) or not config.strip() or "\0" in config:
+                self.send_error(400)
+                return
+            try:
+                data = config.encode()
+            except UnicodeError:
+                self.send_error(400)
+                return
+            try:
+                if self.path == "/api/config/apply":
+                    revision = config_hash(private_read(apply.config))
+                    ticket = payload.get("ticket")
+                    if not isinstance(ticket, str) or not hmac.compare_digest(ticket.encode(), ticket_for(data, revision).encode()):
+                        raise ApplyError("Повторите проверку черновика перед применением.")
+                    self.respond_json(202, apply.enqueue(data, revision))
+                    return
+                # Bind the successful validation to both the draft and the active revision.
+                revision = config_hash(private_read(apply.config)) if apply else None
+                result = validate_preview(data)
+                if revision and result["valid"]:
+                    result["ticket"] = ticket_for(data, revision)
+            except ApplyError as error:
+                self.respond_json(409, {"message": str(error)})
+                return
+            except (OSError, subprocess.SubprocessError) as error:
+                self.log_error("Ошибка операции с конфигом (%s)", type(error).__name__)
+                self.send_error(503)
+                return
+            self.respond_json(200, result)
+
+        def do_GET(self):
+            if not self.local_host():
+                self.send_error(403)
+                return
+            if not self.authorized():
+                return
+            if self.path == "/api/config/apply":
+                try:
+                    self.respond_json(200, apply.public_state() if apply else {"enabled": False})
+                except (ApplyError, OSError, ValueError):
+                    self.send_error(503)
+                return
+            if self.path == "/api/gateway":
+                try:
+                    result = subprocess.run(command, capture_output=True, timeout=30, check=True)
+                    payload = json.loads(result.stdout)
+                except (OSError, ValueError, subprocess.SubprocessError) as error:
+                    self.log_error("Ошибка gateway snapshot (%s)", type(error).__name__)
+                    self.respond_json(503, {"error": "Не удалось получить состояние APM"})
+                    return
+                self.respond_json(200, payload)
+                return
+            request_path = self.path.split("?", 1)[0]
+            if request_path in {"/", "/index.html"}:
+                path = index
+            elif re.fullmatch(r"/assets/[\w.-]+\.(?:js|css)", request_path):
+                path = dist / request_path[1:]
+            else:
+                self.send_error(404)
+                return
+            if path.is_symlink() or not path.is_file():
+                self.send_error(404)
+                return
+            content_type = mimetypes.guess_type(path)[0] or "application/octet-stream"
+            self.respond(200, content_type, path.read_bytes())
+
+    with ThreadingHTTPServer((LOOPBACK, options.port), Handler) as server:
+        print(f"APM UI: http://{LOOPBACK}:{server.server_port}/", flush=True)
+        try:
+            server.serve_forever()
+        except KeyboardInterrupt:
+            pass
+
+
+if __name__ == "__main__":
+    main()
