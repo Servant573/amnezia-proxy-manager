@@ -83,6 +83,10 @@ do_start() {
         VPN_STARTED_AT=$(date +%s)
         start_tunnel
         check_stop_requested
+        if [[ -n "${GATEWAY_ZAPRET2_QUEUE:-}" ]]; then
+            gateway_start_zapret2 || die 'Не удалось подключить профиль zapret2 для исходящего VPN'
+            check_stop_requested
+        fi
         vpn_wait_connected || die "Запуск отменён: VPN-соединение не установлено"
         check_stop_requested
     fi

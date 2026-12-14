@@ -62,6 +62,10 @@ validate_config_values() {
     local key value item lo hi other
     local -a lows=() highs=()
     (( VPN_ON || PROXY_ON || ${GATEWAY_ON:-0} )) || die "VPN_ON и PROXY_ON выключены: запускать нечего"
+    if [[ -n "${GATEWAY_ZAPRET2_QUEUE:-}" ]]; then
+        (( GATEWAY_ON && VPN_ON )) || die 'GATEWAY_ZAPRET2_QUEUE требует шлюз с исходящим VPN'
+        is_uint_between "$GATEWAY_ZAPRET2_QUEUE" 0 65535 || die 'GATEWAY_ZAPRET2_QUEUE: ожидается номер NFQUEUE от 0 до 65535'
+    fi
     if (( VPN_ON )); then validate_vpn_config; fi
     if (( PROXY_ON )); then validate_proxy_config; fi
     [[ "$BLOCK_IPV6" == on || "$BLOCK_IPV6" == off ]] || die "BLOCK_IPV6: ожидается on или off"

@@ -31,7 +31,7 @@ export function inspectGateway(draft: TopologyDraft, settings: GatewaySettings) 
   return { problems, usesTunnel, tunnel: tunnels.length === 1 ? tunnels[0] : undefined }
 }
 
-export function renderGatewayConfig(settings: GatewaySettings, usesTunnel: boolean, mtu: number | null, profile: string) {
+export function renderGatewayConfig(settings: GatewaySettings, usesTunnel: boolean, link: DraftLink | undefined, profile: string) {
   const rows = [
     '# APM · конфиг входного шлюза',
     'GATEWAY_ON=on',
@@ -53,7 +53,8 @@ export function renderGatewayConfig(settings: GatewaySettings, usesTunnel: boole
   }
   if (usesTunnel) {
     rows.push('', 'WG_INTERFACE="' + settings.tunnel.trim() + '"')
-    if (mtu !== null) rows.push('WG_MTU=' + mtu)
+    if (link?.mtu != null) rows.push('WG_MTU=' + link.mtu)
+    if (link?.zapret2Queue != null) rows.push('GATEWAY_ZAPRET2_QUEUE=' + link.zapret2Queue)
     rows.push('VPN_LINK="' + profile + '"')
   }
   return rows.join('\n') + '\n'

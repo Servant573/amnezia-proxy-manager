@@ -24,7 +24,10 @@ is_tunnel_up() {
 generate_wg_config() {
     log INFO "Генерирую временный конфиг AmneziaWG"
     local endpoint_ip="${ENDPOINT_CONNECT_HOST:-${ENDPOINT_HOST:-}}"
+    local keepalive="$PERSISTENTKEEPALIVE"
     is_ipv4 "$endpoint_ip" || die "IPv4 endpoint не подготовлен; генерация AWG-конфига запрещена"
+    # vpn_wait_connected enables keepalive after the endpoint's queue rules are installed.
+    if [[ -n "${GATEWAY_ZAPRET2_QUEUE:-}" ]]; then keepalive=0; fi
 
     {
         cat <<EOF
@@ -65,7 +68,7 @@ EOF
 PublicKey = ${PUBLIC_KEY}
 Endpoint = ${endpoint_ip}:${ENDPOINT_PORT}
 AllowedIPs = ${ALLOWED_IPS}
-PersistentKeepalive = ${PERSISTENTKEEPALIVE}
+PersistentKeepalive = ${keepalive}
 EOF
         [[ -z "$PRESHARED_KEY" ]] || printf 'PresharedKey = %s\n' "$PRESHARED_KEY"
     } > "$WG_TMP_CONF"

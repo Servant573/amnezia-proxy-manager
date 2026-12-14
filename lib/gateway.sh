@@ -7,6 +7,7 @@ GATEWAY_PROBE_PRIORITY=11001
 GATEWAY_ROUTE_PROTO=242
 GATEWAY_TUNNEL_MARK=0x41504d01
 GATEWAY_DIRECT_MARK=0x41504d02
+GATEWAY_ZAPRET2_MARK=0x40000000
 
 gateway_firewall() {
     cat <<EOF
@@ -191,6 +192,40 @@ gateway_chain_body() {
     '
 }
 
+gateway_zapret2_listener() {
+    run_privileged awk -v "queue=$GATEWAY_ZAPRET2_QUEUE" '
+        $1 == queue && $2 > 0 { found = 1 }
+        END { exit !found }
+    ' /proc/net/netfilter/nfnetlink_queue
+}
+
+gateway_start_zapret2() {
+    local port queue="$GATEWAY_ZAPRET2_QUEUE" peer="$ENDPOINT_CONNECT_HOST"
+    if ! gateway_zapret2_listener; then
+        log ERR "Очередь NFQUEUE $queue не подключена. Запустите настроенный nfqws2 перед APM."
+        return 1
+    fi
+    port=$(run_privileged awg show "$WG_INTERFACE" listen-port) || return 1
+    is_uint_between "$port" 1 65535 || return 1
+    is_ipv4 "$peer" && is_uint_between "$ENDPOINT_PORT" 1 65535 || return 1
+    # These are local outer UDP packets. The client transit hooks are separate.
+    run_privileged nft -f - <<EOF
+create chain inet apm_gateway zapret2_out { type filter hook output priority mangle; policy accept; }
+create chain inet apm_gateway zapret2_in { type filter hook input priority mangle; policy accept; }
+add rule inet apm_gateway zapret2_out ip daddr $peer udp sport $port udp dport $ENDPOINT_PORT meta mark & $GATEWAY_ZAPRET2_MARK == 0 counter queue flags bypass to $queue comment "apm-zapret2-$queue"
+add rule inet apm_gateway zapret2_in ip saddr $peer udp sport $ENDPOINT_PORT udp dport $port meta mark & $GATEWAY_ZAPRET2_MARK == 0 counter queue flags bypass to $queue comment "apm-zapret2-$queue"
+EOF
+}
+
+gateway_zapret2_ready() {
+    local table="$1" chain body
+    for chain in zapret2_out zapret2_in; do
+        body=$(gateway_chain_body "$chain" <<< "$table") || return 1
+        [[ "$body" == *'queue flags bypass'*"comment \"apm-zapret2-$GATEWAY_ZAPRET2_QUEUE\""* ]] || return 1
+    done
+    gateway_zapret2_listener
+}
+
 gateway_forwarding_rules_active() {
     local table="$1" actual expected force_prefixes=''
     actual=$(gateway_chain_body forward <<< "$table") || return 1
@@ -233,6 +268,8 @@ stop_gateway() {
                     echo 'flush chain inet apm_gateway permit'
                     if [[ "$table" == *'chain classify {'* ]]; then echo 'delete chain inet apm_gateway classify'; fi
                     if [[ "$table" == *'chain source_nat {'* ]]; then echo 'delete chain inet apm_gateway source_nat'; fi
+                    if [[ "$table" == *'chain zapret2_out {'* ]]; then echo 'delete chain inet apm_gateway zapret2_out'; fi
+                    if [[ "$table" == *'chain zapret2_in {'* ]]; then echo 'delete chain inet apm_gateway zapret2_in'; fi
                     if [[ "$table" == *'set destinations {'* ]]; then echo 'delete set inet apm_gateway destinations'; fi
                     if [[ "$table" == *'set force_tunnel {'* ]]; then echo 'delete set inet apm_gateway force_tunnel'; fi
                 } | run_privileged nft -f - || return 1

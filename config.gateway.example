@@ -15,4 +15,5 @@ GATEWAY_FORCE_TUNNEL_CIDRS=
 
 # Отдельный профиль AmneziaWG для подключения APM ко второму VPS.
 WG_INTERFACE=awg-out
+# GATEWAY_ZAPRET2_QUEUE=200
 VPN_LINK="vpn://replace-with-second-vps-guest-key"

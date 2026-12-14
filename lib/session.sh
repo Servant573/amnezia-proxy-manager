@@ -7,6 +7,7 @@ GATEWAY_SESSION_KEYS='GATEWAY_INGRESS_IF GATEWAY_WAN_IF GATEWAY_MATCH_ACTION GAT
 session_write() {
     local tmp key version=1 keys="$SESSION_KEYS"
     if (( ${GATEWAY_ON:-0} )); then version=2; keys+=" $GATEWAY_SESSION_KEYS"; fi
+    if [[ -n "${GATEWAY_ZAPRET2_QUEUE:-}" ]]; then version=3; keys+=" GATEWAY_ZAPRET2_QUEUE"; fi
     SESSION_PHASE=${1:-starting}
     SESSION_ID=${SESSION_ID:-$(cat /proc/sys/kernel/random/uuid)}
     tmp=$(mktemp "$RUNTIME_DIR/session.XXXXXX") || return 1
@@ -26,12 +27,16 @@ session_load() {
     while IFS= read -r line || [[ -n "$line" ]]; do
         [[ "$line" == *=* && "$line" != *[[:cntrl:]]* ]] || return 1
         key=${line%%=*}; value=${line#*=}
-        [[ " version $SESSION_KEYS $GATEWAY_SESSION_KEYS " == *" $key "* && -z "${values[$key]+set}" ]] || return 1
+        [[ " version $SESSION_KEYS $GATEWAY_SESSION_KEYS GATEWAY_ZAPRET2_QUEUE " == *" $key "* && -z "${values[$key]+set}" ]] || return 1
         values[$key]=$value
     done < "$SESSION_FILE"
     case "${values[version]:-}" in
         1) ;;
         2) gateway=1; keys+=" $GATEWAY_SESSION_KEYS" ;;
+        3)
+            gateway=1; keys+=" $GATEWAY_SESSION_KEYS GATEWAY_ZAPRET2_QUEUE"
+            [[ "${values[VPN_ON]:-}" == 1 ]] && is_uint_between "${values[GATEWAY_ZAPRET2_QUEUE]:-}" 0 65535 || return 1
+            ;;
         *) return 1 ;;
     esac
     set -- $keys
@@ -56,5 +61,6 @@ session_load() {
     ) || return 1
     for key in "$@"; do printf -v "$key" '%s' "${values[$key]}"; done
     GATEWAY_ON=$gateway
+    GATEWAY_ZAPRET2_QUEUE="${values[GATEWAY_ZAPRET2_QUEUE]:-}"
     WG_TMP_CONF="$RUNTIME_DIR/$WG_INTERFACE.conf"
 }

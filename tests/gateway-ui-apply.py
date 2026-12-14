@@ -163,6 +163,18 @@ class ConfirmedChanges(unittest.TestCase):
             apply.atomic_write(self.gateway.config, NEW)
             self.assertFalse(apply.GatewayApply.healthy(self.gateway))
 
+    def test_selected_zapret2_profile_requires_ready_queue(self):
+        self.gateway.recover_after_boot()
+        for ready in (True, False):
+            with self.subTest(ready=ready):
+                readiness = b'true' if ready else b'false'
+                snapshot = (b'{"version":1,"phase":"ready","policy":{"verified":true},'
+                            b'"ingress":{"link":{"up":true}},"wan":{"link":{"up":true}},'
+                            b'"vpn":{"interface":"awg-out","routeVerified":true,"handshake":1,'
+                            b'"zapret2":{"queue":0,"ready":' + readiness + b'}}}')
+                with patch.object(self.gateway, "apm", return_value=snapshot):
+                    self.assertEqual(bool(apply.GatewayApply.healthy(self.gateway)), ready)
+
     def test_worker_restart_and_reboot_recover(self):
         for reboot in (False, True):
             trial_id = self.enqueue()

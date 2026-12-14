@@ -147,6 +147,7 @@ class GatewayApply:
         vpn = status["vpn"]
         return (status["version"] == 1 and status["phase"] == "ready" and status["policy"]["verified"]
                 and all((status[name]["link"] or {}).get("up") for name in ("ingress", "wan"))
+                and ("zapret2" not in vpn or vpn["zapret2"]["ready"])
                 and (vpn["interface"] is None or (vpn["routeVerified"] and vpn["handshake"])))
 
     def launch(self, state):

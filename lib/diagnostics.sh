@@ -49,8 +49,9 @@ gateway_vpn_route() {
 
 do_gateway_snapshot() (
     LOG_TO_FILE=0
-    local phase=unconfigured policy=0 route=0 tunnel=0 session="" owner_iface index boot action
+    local phase=unconfigured policy=0 route=0 tunnel=0 zapret_ready=0 session="" owner_iface index boot action rules
     GATEWAY_ON=0
+    GATEWAY_ZAPRET2_QUEUE=""
     if [[ -e "$SESSION_FILE" ]]; then
         session_load || die 'Повреждено состояние сессии'
         if (( GATEWAY_ON )); then
@@ -71,7 +72,12 @@ do_gateway_snapshot() (
     fi
     if [[ "$phase" == ready ]]; then
         session="$SESSION_ID"
-        if [[ -r "$GATEWAY_FILE" ]] && gateway_active_rules >/dev/null 2>&1; then policy=1; fi
+        if [[ -r "$GATEWAY_FILE" ]] && rules=$(gateway_active_rules 2>/dev/null); then
+            policy=1
+            if [[ -n "$GATEWAY_ZAPRET2_QUEUE" ]] && gateway_zapret2_ready "$rules" 2>/dev/null; then
+                zapret_ready=1
+            fi
+        fi
         if (( VPN_ON )) && [[ -r "$TUNNEL_OWNER_FILE" ]] &&
             read -r owner_iface index boot < "$TUNNEL_OWNER_FILE" &&
             [[ "$owner_iface" == "$WG_INTERFACE" && "$boot" == "$(< /proc/sys/kernel/random/boot_id)" &&
@@ -87,7 +93,7 @@ do_gateway_snapshot() (
     fi
     python3 "$PROJECT_ROOT/lib/gateway_diagnostics.py" snapshot "$GATEWAY_HEALTH_FILE" "$phase" "$session" \
         "$policy" "$tunnel" "$route" "$GATEWAY_INGRESS_IF" "$GATEWAY_WAN_IF" "$WG_INTERFACE" \
-        "$GATEWAY_MATCH_ACTION" "$GATEWAY_DEFAULT_ACTION"
+        "$GATEWAY_MATCH_ACTION" "$GATEWAY_DEFAULT_ACTION" "$GATEWAY_ZAPRET2_QUEUE" "$zapret_ready"
 )
 
 do_test() {

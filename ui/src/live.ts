@@ -13,7 +13,12 @@ export type Snapshot = {
   policy: { verified: boolean; match: Action | null; default: Action | null }
   ingress: Connection
   wan: Connection
-  vpn: Connection & { routeVerified: boolean; handshake: number | null; history: Measurement[] | null }
+  vpn: Connection & {
+    routeVerified: boolean
+    handshake: number | null
+    history: Measurement[] | null
+    zapret2?: { queue: number; ready: boolean }
+  }
 }
 
 const unknown = 'Нет данных'
@@ -47,10 +52,12 @@ export function liveTopology(snapshot: Snapshot | null): GatewayNode[] {
     : snapshot?.phase === 'starting' ? 'Запуск шлюза'
     : policy?.verified ? 'Правила подтверждены'
     : snapshot?.phase === 'ready' ? 'Правила не подтверждены' : unknown
+  const zapretWarning = snapshot?.phase === 'ready' && vpn?.zapret2?.ready === false
   const vpnStatus = snapshot?.phase === 'ready' && vpn?.interface && !vpn.routeVerified ? 'Маршрут не подтверждён'
+    : zapretWarning ? 'Профиль zapret2 недоступен'
     : probeFails ? 'Сбои в последнем замере'
     : vpn?.routeVerified ? 'Маршрут подтверждён' : unknown
-  const vpnWarning = probeFails || Boolean(snapshot?.phase === 'ready' && vpn?.interface && !vpn.routeVerified)
+  const vpnWarning = zapretWarning || probeFails || Boolean(snapshot?.phase === 'ready' && vpn?.interface && !vpn.routeVerified)
   const probes: DetailRow[] = (['DNS', 'HTTPS'] as const).map(protocol => {
     const stats = last?.checks[protocol]
     return [protocol, stats ? `${stats.ok} из ${stats.total} ответили` : 'Нет замеров',
@@ -101,10 +108,13 @@ export function liveTopology(snapshot: Snapshot | null): GatewayNode[] {
       details: {
         checks: [
           ['Последний handshake', time(vpn?.handshake)], ...probes,
+          ...(vpn?.zapret2 ? [['zapret2', vpn.zapret2.ready ? 'Очередь подключена' : 'Очередь или правила недоступны',
+            vpn.zapret2.ready ? 'ok' : 'warn'] as DetailRow] : []),
           ['Окончание замера', time(last?.end)],
           ['Сессия замера', last ? (last.currentSession ? 'Текущая' : 'Прошлая') : unknown],
         ],
-        settings: [['Интерфейс', vpn?.interface ?? unknown], ['MTU', vpn?.link ? String(vpn.link.mtu) : unknown]],
+      settings: [['Интерфейс', vpn?.interface ?? unknown], ['MTU', vpn?.link ? String(vpn.link.mtu) : unknown],
+        ...(vpn?.zapret2 ? [['NFQUEUE zapret2', String(vpn.zapret2.queue)] as DetailRow] : [])],
         events: events.length ? events : [['Журнал', vpn?.history === null ? 'История недоступна'
           : vpn?.history?.length ? 'Сбоев в сохранённых замерах нет' : 'Нет сохранённых замеров']],
         metrics: [...counters(vpn?.link), ['Длительность замера', last ? `${Math.round(last.end - last.start)} с` : unknown]],

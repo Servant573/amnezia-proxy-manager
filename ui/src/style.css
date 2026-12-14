@@ -204,6 +204,7 @@ h1 { margin: 0; font-size: clamp(29px, 4.5vw, 46px); line-height: 1.1; font-weig
 .draft-form { display: grid; gap: 12px; padding: 10px 19px 16px; }
 .draft-form label { display: grid; gap: 4px; color: var(--muted); font-size: 13px; }
 .draft-form :is(input, select, textarea) { width: 100%; min-width: 0; }
+.draft-form .inline-checkbox { width: auto; min-height: auto; margin: 0 4px 0 0; vertical-align: middle; }
 .draft-form .draft-note { margin: 0; color: var(--muted); font-size: 12px; }
 .draft-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .draft-connections ul { display: grid; gap: 6px; margin: 0; padding: 0; list-style: none; }

@@ -24,6 +24,7 @@ export type LinkSettings = {
   port: number | null
   mtu: number | null
   profileMtu: number | null
+  zapret2Queue?: number | null
 }
 
 export type DraftLink = LinkSettings & {

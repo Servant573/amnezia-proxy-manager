@@ -56,6 +56,49 @@ assert_eq "1280" "$WG_MTU" "WG_MTU из конфига"
 assert_eq "pa:ss" "$PROXY_PASS" "двоеточие в пароле"
 assert_eq "amn-test" "$WG_INTERFACE" "имя интерфейса"
 
+(
+    gateway="$TEST_TMP/zapret-gateway.conf"
+    cp "$CONFIG_FILE" "$gateway"
+    printf '%s\n' GATEWAY_ON=on PROXY_ON=off GATEWAY_INGRESS_IF=awg-in GATEWAY_WAN_IF=eth0 \
+        GATEWAY_MATCH_ACTION=tunnel GATEWAY_DEFAULT_ACTION=tunnel GATEWAY_ZAPRET2_QUEUE=0 >> "$gateway"
+    CONFIG_FILE="$gateway"
+    load_config >/dev/null
+    generate_wg_config >/dev/null
+    grep -Fxq 'PersistentKeepalive = 0' "$WG_TMP_CONF" || fail 'AWG может отправить handshake до подключения очереди'
+    assert_eq 25 "$PERSISTENTKEEPALIVE" 'настройка keepalive сохранена для vpn_wait_connected'
+    rm "$WG_TMP_CONF"
+    session_write ready
+    unset GATEWAY_ZAPRET2_QUEUE
+    session_load || fail 'не прочитана сессия с очередью запущенного шлюза'
+    assert_eq 0 "$GATEWAY_ZAPRET2_QUEUE" 'очередь NFQUEUE 0 сохранена'
+    rm "$SESSION_FILE"
+
+    ENDPOINT_CONNECT_HOST=198.51.100.1
+    ENDPOINT_PORT=51820
+    gateway_zapret2_listener() { return "${listener_status:-0}"; }
+    run_privileged() {
+        case "$1" in
+            awg) echo 40001 ;;
+            nft) cat > "$TEST_TMP/zapret-rules" ;;
+            *) fail "неожиданная команда: $*" ;;
+        esac
+    }
+    listener_status=1
+    gateway_start_zapret2 >/dev/null && fail 'принята очередь без слушателя'
+    assert_file_missing "$TEST_TMP/zapret-rules"
+    listener_status=0
+    gateway_start_zapret2
+    grep -Fq 'hook output' "$TEST_TMP/zapret-rules"
+    grep -Fq 'hook input' "$TEST_TMP/zapret-rules"
+    grep -Fq 'ip daddr 198.51.100.1 udp sport 40001 udp dport 51820' "$TEST_TMP/zapret-rules"
+    grep -Fq 'ip saddr 198.51.100.1 udp sport 51820 udp dport 40001' "$TEST_TMP/zapret-rules"
+    assert_eq 2 "$(grep -cF 'meta mark & 0x40000000 == 0 counter queue flags bypass to 0' "$TEST_TMP/zapret-rules")" 'отбор обоих направлений'
+    sed -i 's/GATEWAY_ZAPRET2_QUEUE=0/GATEWAY_ZAPRET2_QUEUE=65536/' "$gateway"
+    if (load_config) >/dev/null; then fail 'принят номер NFQUEUE вне диапазона'; fi
+    sed -i 's/GATEWAY_ZAPRET2_QUEUE=65536/GATEWAY_ZAPRET2_QUEUE=200/;s/GATEWAY_ON=on/GATEWAY_ON=off/' "$gateway"
+    if (load_config) >/dev/null; then fail 'принят профиль zapret2 вне режима шлюза'; fi
+)
+
 DNS="1.1.1.1"
 ALLOWED_IPS="203.0.113.1/32"
 generate_wg_config >/dev/null

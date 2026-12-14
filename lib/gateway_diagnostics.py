@@ -190,7 +190,8 @@ def snapshot_link(interface):
             "rx": counters.get("rx", {}).get("bytes"), "tx": counters.get("tx", {}).get("bytes")}
 
 
-def snapshot(path, phase, session, policy, tunnel, route, ingress, wan, interface, match_action, default_action):
+def snapshot(path, phase, session, policy, tunnel, route, ingress, wan, interface, match_action, default_action,
+             zapret_queue="", zapret_ready="0"):
     payload = {
         "version": 1,
         "observedAt": time.time(),
@@ -206,6 +207,8 @@ def snapshot(path, phase, session, policy, tunnel, route, ingress, wan, interfac
             "history": snapshot_history(Path(path), interface, session),
         },
     }
+    if zapret_queue:
+        payload["vpn"]["zapret2"] = {"queue": int(zapret_queue), "ready": zapret_ready == "1"}
     print(json.dumps(payload, allow_nan=False))
 
 

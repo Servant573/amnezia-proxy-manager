@@ -21,7 +21,7 @@ const demoMode = import.meta.env.DEV || new URLSearchParams(location.search).has
 let request: AbortController | undefined
 
 function config(profile: string) {
-  return renderGatewayConfig(settings.value, review.value.usesTunnel, review.value.tunnel?.mtu ?? null, profile)
+  return renderGatewayConfig(settings.value, review.value.usesTunnel, review.value.tunnel, profile)
 }
 
 const preview = computed(() => config(vpnLink.value ? '••••••••' : '<профиль AmneziaWG>'))

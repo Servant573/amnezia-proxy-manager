@@ -11,6 +11,8 @@ const port = ref<number | ''>(props.link.port ?? '')
 const mtuMode = ref(props.link.mtu === null ? 'auto' : 'manual')
 const mtu = ref<number | ''>(props.link.mtu ?? '')
 const profileMtu = ref(props.link.profileMtu)
+const zapret2 = ref(props.link.zapret2Queue != null)
+const zapret2Queue = ref<number | ''>(props.link.zapret2Queue ?? 200)
 const profileInput = ref<HTMLInputElement | null>(null)
 const profileNotice = ref('')
 const readingProfile = ref(false)
@@ -42,6 +44,8 @@ function save() {
     port: port.value === '' ? null : port.value,
     mtu: protocol.value === 'AmneziaWG' && mtuMode.value === 'manual' && mtu.value !== '' ? mtu.value : null,
     profileMtu: protocol.value === 'AmneziaWG' ? profileMtu.value : null,
+    zapret2Queue: protocol.value === 'AmneziaWG' && props.link.source === 'gateway'
+      && zapret2.value && zapret2Queue.value !== '' ? zapret2Queue.value : null,
   })
   saved.value = true
 }
@@ -64,6 +68,14 @@ function save() {
       <input v-model="port" type="number" min="1" max="65535" step="1">
     </label>
     <template v-if="protocol === 'AmneziaWG'">
+      <template v-if="link.source === 'gateway'">
+        <label><span><input v-model="zapret2" class="inline-checkbox" type="checkbox"> Профиль zapret2 для туннеля</span></label>
+        <label v-if="zapret2">
+          Очередь NFQUEUE
+          <input v-model="zapret2Queue" type="number" min="0" max="65535" step="1" required>
+        </label>
+        <p v-if="zapret2" class="draft-note">Укажите очередь настроенного nfqws2 на первом VPS.</p>
+      </template>
       <label>
         Режим MTU
         <select v-model="mtuMode">
