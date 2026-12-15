@@ -59,6 +59,16 @@ H1=1
 H2=2
 H3=3
 H4=4
+# Параметры AmneziaWG 3.1; обычно берутся из VPN_LINK.
+# HeaderProtectionKey=
+# ContentPaddingAddition=
+# RandomTrailers=off
+# DisableCookies=off
+# RekeyAfterTime=
+# RekeyTimeout=
+# RejectAfterTime=
+# KeepaliveTimeout=
+# MaxHandshakeAttempts=
 
 # Upstream-прокси в формате host:port:user:password
 PROXY_STRING="203.0.113.10:3128:user:replace-me"

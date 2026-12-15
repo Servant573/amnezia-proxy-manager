@@ -321,50 +321,61 @@ VPRIV="AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
 VPUB="AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAE="
 VPSK="AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAI="
 make_vpn_link() {
-    python3 - "$1" "${2:-1280}" <<'PY'
+    python3 - "$1" "${2:-1280}" "${3:-legacy}" <<'PY'
 import sys, json, base64, zlib, struct
-mode, mtu = sys.argv[1:]
+mode, mtu, version = sys.argv[1:]
 priv = base64.b64encode(b"\x00" * 31 + b"\x00").decode()
 pub = base64.b64encode(b"\x00" * 31 + b"\x01").decode()
 psk = base64.b64encode(b"\x00" * 31 + b"\x02").decode()
-cfg = {
-    "containers": [{
-        "container": "amnezia-awg",
-        "awg": {
-            "Jc": "6", "Jmin": "10", "Jmax": "50",
-            "S1": "17", "S2": "134", "S3": "46", "S4": "1",
-            "H1": "1", "H2": "2", "H3": "3", "H4": "4",
-            "port": "51820",
-            "last_config": json.dumps({
-                "config": "[Interface]\nAddress = 10.8.0.2/32\nPrivateKey = %s\n\n[Peer]\nPublicKey = %s\nPresharedKey = %s\nEndpoint = 198.51.100.1:51820\nAllowedIPs = 0.0.0.0/0, ::/0\nPersistentKeepalive = 25\n" % (priv, pub, psk),
-                "client_priv_key": priv,
-                "server_pub_key": pub,
-                "psk_key": psk,
-                "client_ip": "10.8.0.2",
-                "allowed_ips": ["0.0.0.0/0", "::/0"],
-                "hostName": "198.51.100.1",
-                "port": 51820,
-                "persistent_keep_alive": "25",
-                "mtu": mtu,
-            }),
-        },
-    }],
-    "defaultContainer": "amnezia-awg",
-    "dns1": "1.1.1.1",
-    "dns2": "1.0.0.1",
+container = "amnezia-awg"
+awg = {
+    "Jc": "6", "Jmin": "10", "Jmax": "50",
+    "S1": "17", "S2": "134", "S3": "46", "S4": "1",
+    "H1": "1", "H2": "2", "H3": "3", "H4": "4",
+    "port": "51820",
 }
+client = {
+    "client_priv_key": priv, "server_pub_key": pub, "psk_key": psk,
+    "client_ip": "10.8.0.2", "allowed_ips": ["0.0.0.0/0", "::/0"],
+    "hostName": "198.51.100.1", "port": 51820, "persistent_keep_alive": "25",
+}
+native = ""
+if version == "3.1":
+    container = "amnezia-awg2"
+    awg.update(protocol_version="3.1", S4="12", RandomTrailers="off", DisableCookies="on")
+    client.update(
+        HeaderProtectionKey=base64.b64encode(b"\xff" * 32).decode(),
+        RandomTrailers="1", RekeyAfterTime="100-120", RekeyTimeout="3-7",
+        RejectAfterTime="150-180", KeepaliveTimeout="5-15", MaxHandshakeAttempts="15-20",
+    )
+    native = "ContentPaddingAddition = 12-36\n"
 if mtu == "native":
-    awg = cfg["containers"][0]["awg"]
-    client = json.loads(awg["last_config"])
-    del client["mtu"]
-    client["config"] = client["config"].replace("[Interface]\n", "[Interface]\nMTU = 1376\n")
-    awg["last_config"] = json.dumps(client)
+    native += "MTU = 1376\n"
+else:
+    client["mtu"] = mtu
+client["config"] = f"""[Interface]
+Address = 10.8.0.2/32
+PrivateKey = {priv}
+{native}
+[Peer]
+PublicKey = {pub}
+PresharedKey = {psk}
+Endpoint = 198.51.100.1:51820
+AllowedIPs = 0.0.0.0/0, ::/0
+PersistentKeepalive = 25
+"""
+awg["last_config"] = json.dumps(client)
+cfg = {
+    "containers": [{"container": container, "awg": awg}],
+    "defaultContainer": container,
+    "dns1": "1.1.1.1", "dns2": "1.0.0.1",
+}
 raw = json.dumps(cfg).encode()
 payload = struct.pack(">I", len(raw)) + zlib.compress(raw) if mode == "compressed" else raw
 print("vpn://" + base64.urlsafe_b64encode(payload).decode().rstrip("="))
 PY
 }
-VPN_COMPRESSED=$(make_vpn_link compressed)
+VPN_COMPRESSED=$(make_vpn_link compressed 1280 3.1)
 VPN_PLAIN=$(make_vpn_link plain)
 
 printf '%s\n' \
@@ -395,10 +406,25 @@ assert_eq "192.0.2.0/24" "$ALLOWED_IPS" "VPN_LINK не переопределя�
 assert_eq "8.8.8.8" "$DNS" "VPN_LINK не переопределяет DNS"
 assert_eq "auto" "$WG_MTU" "VPN_LINK не переопределяет WG_MTU"
 assert_eq "15" "$PERSISTENTKEEPALIVE" "VPN_LINK не переопределяет PERSISTENTKEEPALIVE"
+generate_wg_config >/dev/null
+for line in \
+    'HeaderProtectionKey = //////////////////////////////////////////8=' \
+    'ContentPaddingAddition = 12-36' \
+    'RandomTrailers = 1' \
+    'DisableCookies = on' \
+    'RekeyAfterTime = 100-120' \
+    'RekeyTimeout = 3-7' \
+    'RejectAfterTime = 150-180' \
+    'KeepaliveTimeout = 5-15' \
+    'MaxHandshakeAttempts = 15-20'; do
+    grep -Fqx "$line" "$WG_TMP_CONF" || fail "параметр 3.1 не попал во временный конфиг: $line"
+done
+rm -f -- "$WG_TMP_CONF"
 
 printf '%s\n' \
     'WG_INTERFACE=amn-test' \
     'VPN_LINK='"$VPN_PLAIN" \
+    'ContentPaddingAddition=12-36' \
     'PROXY_STRING=203.0.113.1:3128:user:pa:ss' > "$CONFIG_FILE"
 chmod 600 "$CONFIG_FILE"
 load_config >/dev/null
@@ -407,6 +433,10 @@ assert_eq "198.51.100.1:51820" "$ENDPOINT" "VPN_LINK (plain) ENDPOINT"
 assert_eq "1280" "$WG_MTU" "VPN_LINK задаёт MTU по умолчанию"
 ALLOWED_IPS=0.0.0.0/0 generate_wg_config >/dev/null
 grep -q '^MTU = 1280$' "$WG_TMP_CONF" || fail "MTU из VPN_LINK не попал во временный конфиг"
+grep -Fxq 'S4 = 1' "$WG_TMP_CONF" || fail "изменился S4 старого профиля"
+if grep -Eq '^(HeaderProtectionKey|ContentPaddingAddition|RandomTrailers|DisableCookies|RekeyAfterTime|RekeyTimeout|RejectAfterTime|KeepaliveTimeout|MaxHandshakeAttempts) =' "$WG_TMP_CONF"; then
+    fail "в старый профиль попали поля AmneziaWG 3.1"
+fi
 rm -f -- "$WG_TMP_CONF"
 
 printf '%s\n' 'WG_MTU=1390' >> "$CONFIG_FILE"

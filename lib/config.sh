@@ -33,6 +33,9 @@ apply_vpn_link() {
     PRIVATE_KEY=""; PUBLIC_KEY=""; PRESHARED_KEY=""; ADDRESS=""; ENDPOINT=""
     Jc=""; Jmin=""; Jmax=""; S1=""; S2=""; S3=""; S4=""
     H1=""; H2=""; H3=""; H4=""; I1=""; I2=""; I3=""; I4=""; I5=""
+    HeaderProtectionKey=""; ContentPaddingAddition=""; RandomTrailers=""; DisableCookies=""
+    RekeyAfterTime=""; RekeyTimeout=""; RejectAfterTime=""
+    KeepaliveTimeout=""; MaxHandshakeAttempts=""
 
     local line key value
     while IFS= read -r line; do
@@ -40,7 +43,8 @@ apply_vpn_link() {
         key="${line%%=*}"
         value="${line#*=}"
         case "$key" in
-            PRIVATE_KEY|PUBLIC_KEY|PRESHARED_KEY|ADDRESS|ENDPOINT|Jc|Jmin|Jmax|S1|S2|S3|S4|H1|H2|H3|H4|I1|I2|I3|I4|I5)
+            PRIVATE_KEY|PUBLIC_KEY|PRESHARED_KEY|ADDRESS|ENDPOINT|Jc|Jmin|Jmax|S1|S2|S3|S4|H1|H2|H3|H4|I1|I2|I3|I4|I5|\
+            HeaderProtectionKey|ContentPaddingAddition|RandomTrailers|DisableCookies|RekeyAfterTime|RekeyTimeout|RejectAfterTime|KeepaliveTimeout|MaxHandshakeAttempts)
                 printf -v "$key" '%s' "$value" ;;
             WG_MTU)
                 if [[ -z "${WG_MTU:-}" ]] && is_uint_between "$value" 576 9000; then
@@ -54,6 +58,8 @@ apply_vpn_link() {
 
 CONFIG_KEYS='VPN_CONNECT_TIMEOUT VPN_ON PROXY_ON WG_INTERFACE PRIVATE_KEY ADDRESS DNS PUBLIC_KEY ENDPOINT PERSISTENTKEEPALIVE
 Jc Jmin Jmax S1 S2 S3 S4 H1 H2 H3 H4 I1 I2 I3 I4 I5 PRESHARED_KEY
+HeaderProtectionKey ContentPaddingAddition RandomTrailers DisableCookies RekeyAfterTime RekeyTimeout RejectAfterTime
+KeepaliveTimeout MaxHandshakeAttempts
 PROXY_STRING LOCAL_HTTP_PORT LOCAL_SOCKS_PORT ALLOWED_IPS IPLIST_URLS WG_MTU
 HEALTHCHECK_URL STARTUP_HEALTHCHECK PROXY_MAXSEG PROXY_PARENT_RETRIES BLOCK_IPV6
 SANDBOX_NETNS_NAME SANDBOX_VETH_SUBNET SANDBOX_HIDE_PATHS SANDBOX_NO_PROXY SANDBOX_EXPECTED_EXIT_IP
@@ -97,6 +103,7 @@ load_config() {
         if [[ -z "$value" ]]; then
             case "$key" in
                 DNS|PRESHARED_KEY|ALLOWED_IPS|IPLIST_URLS|PROXY_MAXSEG|I1|I2|I3|I4|I5|SANDBOX_HIDE_PATHS|SANDBOX_NO_PROXY|SANDBOX_EXPECTED_EXIT_IP|PRIVATE_KEY|ADDRESS|PUBLIC_KEY|ENDPOINT|VPN_LINK|GATEWAY_CIDRS|GATEWAY_CIDR_URLS) ;;
+                HeaderProtectionKey|ContentPaddingAddition|RandomTrailers|DisableCookies|RekeyAfterTime|RekeyTimeout|RejectAfterTime|KeepaliveTimeout|MaxHandshakeAttempts) ;;
                 GATEWAY_FORCE_TUNNEL_CIDRS|GATEWAY_FORCE_TUNNEL_CIDR_URLS|GATEWAY_ZAPRET2_QUEUE) ;;
                 *) empty_keys+=" $key" ;;
             esac
@@ -139,6 +146,15 @@ load_config() {
     : "${H2:=2}"
     : "${H3:=3}"
     : "${H4:=4}"
+    : "${HeaderProtectionKey:=}"
+    : "${ContentPaddingAddition:=}"
+    : "${RandomTrailers:=}"
+    : "${DisableCookies:=}"
+    : "${RekeyAfterTime:=}"
+    : "${RekeyTimeout:=}"
+    : "${RejectAfterTime:=}"
+    : "${KeepaliveTimeout:=}"
+    : "${MaxHandshakeAttempts:=}"
     : "${WG_MTU:=auto}"
     : "${VPN_CONNECT_TIMEOUT:=30}"
     : "${HEALTHCHECK_URL:=https://api.ipify.org}"

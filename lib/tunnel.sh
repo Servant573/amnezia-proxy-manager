@@ -24,7 +24,7 @@ is_tunnel_up() {
 generate_wg_config() {
     log INFO "Генерирую временный конфиг AmneziaWG"
     local endpoint_ip="${ENDPOINT_CONNECT_HOST:-${ENDPOINT_HOST:-}}"
-    local keepalive="$PERSISTENTKEEPALIVE"
+    local keepalive="$PERSISTENTKEEPALIVE" key
     is_ipv4 "$endpoint_ip" || die "IPv4 endpoint не подготовлен; генерация AWG-конфига запрещена"
     # vpn_wait_connected enables keepalive after the endpoint's queue rules are installed.
     if [[ -n "${GATEWAY_ZAPRET2_QUEUE:-}" ]]; then keepalive=0; fi
@@ -61,6 +61,11 @@ EOF
         [[ -n "${I3:-}" ]] && echo "I3 = ${I3}"
         [[ -n "${I4:-}" ]] && echo "I4 = ${I4}"
         [[ -n "${I5:-}" ]] && echo "I5 = ${I5}"
+
+        for key in HeaderProtectionKey ContentPaddingAddition RandomTrailers DisableCookies \
+            RekeyAfterTime RekeyTimeout RejectAfterTime KeepaliveTimeout MaxHandshakeAttempts; do
+            if [[ -n "${!key}" ]]; then printf '%s = %s\n' "$key" "${!key}"; fi
+        done
 
         cat <<EOF
 

@@ -124,9 +124,9 @@ validate_vpn_config() {
         [[ -n "${!key:-}" ]] || die "$key не задан"
     done
     valid_interface_name "$WG_INTERFACE" || die "Недопустимое имя WG_INTERFACE"
-    for key in PRIVATE_KEY PUBLIC_KEY PRESHARED_KEY; do
+    for key in PRIVATE_KEY PUBLIC_KEY PRESHARED_KEY HeaderProtectionKey; do
         value="${!key}"
-        [[ "$key" != PRESHARED_KEY || -n "$value" ]] || continue
+        [[ -n "$value" ]] || continue
         [[ "$value" =~ ^[A-Za-z0-9+/]{42}[AEIMQUYcgkosw048]=$ ]] || die "$key: ожидается Base64-ключ длиной 32 байта"
     done
     [[ "$ADDRESS" != ,* && "$ADDRESS" != *, && "$ADDRESS" != *,,* ]] || die "Некорректный список ADDRESS"
@@ -156,6 +156,25 @@ validate_vpn_config() {
             (( hi < lows[other] || lo > highs[other] )) || die "Диапазоны H1–H4 не должны пересекаться"
         done
         lows+=("$lo"); highs+=("$hi")
+    done
+    if [[ -n "$HeaderProtectionKey" ]]; then
+        for key in S1 S2 S3 S4; do
+            (( ${!key} >= 12 )) || die "$key должен быть не меньше 12 при HeaderProtectionKey"
+        done
+    fi
+    for key in RandomTrailers DisableCookies; do
+        value="${!key}"
+        case "${value,,}" in
+            ''|on|off|0|1) ;;
+            *) die "$key: ожидается on/off или 0/1" ;;
+        esac
+    done
+    for key in ContentPaddingAddition RekeyAfterTime RekeyTimeout RejectAfterTime KeepaliveTimeout MaxHandshakeAttempts; do
+        value="${!key}"
+        [[ -n "$value" ]] || continue
+        lo="${value%%-*}"; hi="${value##*-}"
+        is_uint_between "$lo" 0 65535 && is_uint_between "$hi" 0 65535 && (( lo <= hi )) || die "$key: ожидается число 0–65535 или диапазон min-max"
+        [[ "$value" == "$lo" || "$value" == "$lo-$hi" ]] || die "$key: некорректный диапазон"
     done
     [[ "$WG_MTU" == auto ]] || is_uint_between "$WG_MTU" 576 9000 || die "WG_MTU должен быть auto или от 576 до 9000"
     for item in $IPLIST_URLS; do is_https_url "$item" || die "IPLIST_URLS: ожидаются HTTPS URL"; done
