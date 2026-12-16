@@ -58,6 +58,22 @@ parse_endpoint() {
 }
 
 
+normalize_direct_ips() {
+    [[ -n "$(trim "${DIRECT_IPS:-}")" ]] || { DIRECT_IPS=""; return 0; }
+    local normalized
+    if ! normalized=$(printf '%s\n' "$DIRECT_IPS" | python3 "$PROJECT_ROOT/lib/route_sets.py" collapse); then
+        die "Не удалось нормализовать DIRECT_IPS"
+    fi
+    [[ "$normalized" != 0.0.0.0/0 ]] || die 'DIRECT_IPS не должен покрывать весь IPv4'
+    DIRECT_IPS=$(printf '%s\n' "$normalized" | paste -sd, -)
+}
+
+direct_ip_contains() {
+    local ip="$1"
+    [[ -n "${DIRECT_IPS:-}" ]] || return 1
+    printf '%s\n' "$DIRECT_IPS" | python3 "$PROJECT_ROOT/lib/route_sets.py" contains "$ip" 2>/dev/null
+}
+
 build_allowed_ips() {
     local extra_routes
     if (( $# )); then
@@ -73,6 +89,13 @@ build_allowed_ips() {
 
         extra_routes="${PROXY_IPS:-}"
     fi
+
+    local ip_direct
+    for ip_direct in $extra_routes; do
+        if direct_ip_contains "$ip_direct"; then
+            die "DIRECT_IPS пересекается с upstream-прокси $ip_direct"
+        fi
+    done
 
     local tmp raw line ip dns_entry url item count rejected before collapsed
     tmp=$(mktemp "${ALLOWED_IPS_CACHE}.XXXXXX")
@@ -128,6 +151,27 @@ build_allowed_ips() {
         die "Не удалось оптимизировать IPv4-маршруты"
     fi
     ALLOWED_IPS=$(printf '%s\n' "$collapsed" | LC_ALL=C sort -u | paste -sd, -)
+
+    if [[ "$ALLOWED_IPS" != "0.0.0.0/0" && -n "$DIRECT_IPS" ]]; then
+        local direct_tmp remaining
+        direct_tmp=$(mktemp "${ALLOWED_IPS_CACHE}.direct.XXXXXX") || {
+            rm -f "$tmp"
+            die "Не удалось создать временный файл DIRECT_IPS"
+        }
+        printf '%s\n' "$DIRECT_IPS" | tr ',' '\n' > "$direct_tmp"
+        if ! remaining=$(printf '%s\n' "$ALLOWED_IPS" | tr ',' '\n' |
+            python3 "$PROJECT_ROOT/lib/route_sets.py" exclude "$direct_tmp"); then
+            rm -f "$tmp" "$direct_tmp"
+            die "Не удалось исключить DIRECT_IPS из AllowedIPs"
+        fi
+        rm -f "$direct_tmp"
+        if [[ -z "$remaining" ]]; then
+            rm -f "$tmp"
+            die "DIRECT_IPS исключает все адреса AllowedIPs"
+        fi
+        ALLOWED_IPS=$(printf '%s\n' "$remaining" | LC_ALL=C sort -u | paste -sd, -)
+        log INFO "DIRECT_IPS исключены из выборочного туннеля"
+    fi
 
     count=$(echo "$ALLOWED_IPS" | tr ',' '\n' | grep -c . || true)
     log INFO "AllowedIPs: ${before} → ${count} IPv4-префиксов после точного объединения CIDR"

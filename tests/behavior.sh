@@ -34,6 +34,9 @@ for spec in 'VPN_CONNECT_TIMEOUT=0' 'VPN_CONNECT_TIMEOUT=301' 'VPN_CONNECT_TIMEO
     'ENDPOINT=[::ffff:192.0.2.1]:51820' 'BLOCK_IPV6=maybe' \
     'ALLOWED_IPS=192.0.2.1./24' 'ALLOWED_IPS=192.0.2.0/33' \
     'ALLOWED_IPS=2001:db8::/32' 'ALLOWED_IPS=192.0.2.1,,198.51.100.1' \
+    'DIRECT_IPS=0.0.0.0/0' 'DIRECT_IPS=10.0.0.0/0' 'DIRECT_IPS=0.0.0.0/1 128.0.0.0/1' \
+    'DIRECT_IPS=2001:db8::/32' \
+    'DIRECT_IPS=192.0.2.1./24' 'DIRECT_IPS=192.0.2.1,,198.51.100.1' \
     'SANDBOX_VETH_SUBNET=10.200.0.1/30' 'SANDBOX_VETH_SUBNET=10.200.0.3/30' \
     'SANDBOX_VETH_SUBNET=255.255.255.255/30'; do
     config_with "$spec"
@@ -43,6 +46,7 @@ done
 for spec in 'VPN_CONNECT_TIMEOUT=1' 'VPN_CONNECT_TIMEOUT=300' 'ADDRESS=10.0.0.2/32,10.0.0.3/32' 'BLOCK_IPV6=on' \
     'BLOCK_IPV6=off' 'H1=10-20' 'PRESHARED_KEY=' 'ALLOWED_IPS=' \
     'ALLOWED_IPS=192.0.2.1, 198.51.100.0/24' 'ALLOWED_IPS=0.0.0.0/0' \
+    'DIRECT_IPS=' 'DIRECT_IPS=192.0.2.1, 198.51.100.0/24' \
     'SANDBOX_VETH_SUBNET=10.200.0.0/30' 'SANDBOX_VETH_SUBNET=10.200.0.252/30'; do
     config_with "$spec"
     "$cli" config validate >/dev/null || fail "valid value rejected: $spec"
@@ -77,6 +81,26 @@ rm "$PID_FILE"
     run_privileged() { return 0; }
     stop_tunnel >/dev/null
     [[ ! -e "$TUNNEL_OWNER_FILE" ]] || fail 'retry did not finish cleanup'
+)
+
+# stop_tunnel removes owned DIRECT_IPS rules even when the interface is gone.
+(
+    ALLOWED_IPS=203.0.113.10/32
+    DNS=""
+    generate_wg_config >/dev/null
+    printf '%s 42 %s\n' "$WG_INTERFACE" "$(cat /proc/sys/kernel/random/boot_id)" > "$TUNNEL_OWNER_FILE"
+    printf '%s 98 192.0.2.0/24\n' "$(< /proc/sys/kernel/random/boot_id)" > "$DIRECT_RULES_FILE"
+    is_tunnel_up() { return 1; }
+    ip() { echo 'owned rule proto 243'; }
+    calls="$TEST_TMP/direct-del-calls"
+    : > "$calls"
+    run_privileged() { printf '%s\n' "$*" >> "$calls"; return 0; }
+    stop_tunnel >/dev/null
+    grep -Fqx 'ip -4 rule del pref 98 to 192.0.2.0/24 lookup main protocol 243' "$calls" ||
+        fail 'DIRECT-правило не удалено при stop'
+    grep -Fqx 'ip -4 rule del pref 99 to 192.0.2.0/24 unreachable protocol 243' "$calls" ||
+        fail 'DIRECT-блокировка не удалена при stop'
+    [[ ! -e "$DIRECT_RULES_FILE" && ! -e "$TUNNEL_OWNER_FILE" ]] || fail 'DIRECT state остался после stop'
 )
 
 # Active config wins over edits to the user's ports; no fresh DNS lookup.

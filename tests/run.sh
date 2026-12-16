@@ -72,6 +72,9 @@ assert_eq "amn-test" "$WG_INTERFACE" "имя интерфейса"
     session_load || fail 'не прочитана сессия с очередью запущенного шлюза'
     assert_eq 0 "$GATEWAY_ZAPRET2_QUEUE" 'очередь NFQUEUE 0 сохранена'
     rm "$SESSION_FILE"
+    printf 'DIRECT_IPS=192.0.2.1\n' >> "$gateway"
+    if (load_config) >/dev/null 2>&1; then fail 'DIRECT_IPS принят в режиме шлюза'; fi
+    sed -i '/^DIRECT_IPS=/d' "$gateway"
 
     ENDPOINT_CONNECT_HOST=198.51.100.1
     ENDPOINT_PORT=51820
@@ -153,6 +156,39 @@ build_allowed_ips >/dev/null
 [[ "$ALLOWED_IPS" != *"/99"* ]] || fail "невалидная маска попала в AllowedIPs"
 unset -f curl
 
+# DIRECT_IPS: нормализация и вычитание из выборочного туннеля.
+(
+    PROXY_IPS=""
+    DIRECT_IPS="192.0.2.1, 198.51.100.0/24"
+    ALLOWED_IPS=""
+    IPLIST_URLS=""
+    DNS=""
+    normalize_direct_ips
+    build_allowed_ips "" >/dev/null
+    assert_eq "0.0.0.0/0" "$ALLOWED_IPS" "полный туннель сохраняет 0.0.0.0/0 при DIRECT_IPS"
+    assert_eq "192.0.2.1/32,198.51.100.0/24" "$DIRECT_IPS" "DIRECT_IPS нормализован"
+)
+(
+    PROXY_IPS=""
+    DIRECT_IPS="192.0.2.128/25"
+    ALLOWED_IPS="192.0.2.0/24,198.51.100.0/24"
+    IPLIST_URLS=""
+    DNS=""
+    build_allowed_ips "" >/dev/null
+    assert_eq "192.0.2.0/25,198.51.100.0/24" "$ALLOWED_IPS" "DIRECT_IPS исключён из AllowedIPs"
+)
+if (
+    PROXY_IPS=""; DIRECT_IPS="192.0.2.0/24"; ALLOWED_IPS="192.0.2.0/24"; IPLIST_URLS=""; DNS=""
+    build_allowed_ips "" >/dev/null 2>&1
+); then
+    fail "пустой AllowedIPs после DIRECT_IPS принят"
+fi
+if (
+    PROXY_IPS=""; DIRECT_IPS="203.0.113.0/24"; ALLOWED_IPS="198.51.100.0/24"; IPLIST_URLS=""; DNS=""
+    build_allowed_ips "203.0.113.10" >/dev/null 2>&1
+); then
+    fail "пересечение DIRECT_IPS с upstream принято"
+fi
 WG_INTERFACE=amn-test
 PROXY_CONNECT_HOST=203.0.113.10
 ENDPOINT_IPS="192.0.2.10"

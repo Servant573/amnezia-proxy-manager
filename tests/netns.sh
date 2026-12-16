@@ -68,6 +68,51 @@ route=$(route_for_endpoint 192.0.2.10)
 route_uses_interface "$route" wan-audit || { echo 'Marked endpoint missed underlay'; exit 1; }
 ENDPOINT_IPS=192.0.2.10
 verify_tunnel_routes >/dev/null
+
+# DIRECT exceptions keep the per-destination main lookup and never fall into the VPN.
+(
+    ip link add direct-audit type dummy
+    ip link set direct-audit up
+    ip addr add 198.20.0.2/24 dev direct-audit
+    ip -4 route add 203.0.113.0/32 dev direct-audit proto static
+    original_routes=$(ip -4 route show table main)
+    DIRECT_IPS=203.0.113.0/24
+    boot=$(< /proc/sys/kernel/random/boot_id)
+    start_direct_rules "$boot"
+    route_uses_interface "$(route_for_ipv4 203.0.113.0)" direct-audit
+    route_uses_interface "$(route_for_ipv4 203.0.113.50)" wan-audit
+    route_uses_interface "$(route_for_ipv4 203.0.114.50)" vpn-audit
+    [[ "$(ip -4 route show table main)" == "$original_routes" ]]
+    ip -4 route del default dev wan-audit
+    if route_for_ipv4 203.0.113.50; then echo 'DIRECT fell back to the VPN' >&2; exit 1; fi
+    ip -4 route add default dev wan-audit
+    stop_direct_rules
+    route_uses_interface "$(route_for_ipv4 203.0.113.50)" vpn-audit
+
+    # A foreign rule arrives after planning and the next add fails.
+    # Cleanup must remove only the first rule that APM managed to install.
+    (
+        run_privileged() {
+            case "$*" in
+                "awg show $WG_INTERFACE fwmark") echo 0xca6c ;;
+                "ip -4 rule add pref 97 to $DIRECT_IPS lookup main protocol 243")
+                    ip -4 rule add pref 97 to "$DIRECT_IPS" lookup main protocol static
+                    return 1 ;;
+                *) "$@" ;;
+            esac
+        }
+        if start_direct_rules "$boot"; then echo 'Partial DIRECT install reported success' >&2; exit 1; fi
+    )
+    grep -Eq ' proto 243( |$)' <<< "$(ip -4 -N rule show pref 98 to "$DIRECT_IPS")"
+    stop_direct_rules
+    if grep -Eq ' proto 243( |$)' <<< "$(ip -4 -N rule show)"; then exit 1; fi
+    grep -Eq ' proto static( |$)' <<< "$(ip -4 rule show pref 97 to "$DIRECT_IPS")"
+    [[ "$(ip -4 route show table main)" == "$original_routes" ]]
+    ip -4 rule del pref 97 to "$DIRECT_IPS" lookup main protocol static
+    ip link del direct-audit
+)
+echo 'OK: DIRECT policy preserves per-destination routes and foreign rules during rollback'
+
 ip -4 route replace default dev vpn-audit
 if (verify_tunnel_routes >/dev/null 2>&1); then echo 'Full-mode endpoint loop accepted'; exit 1; fi
 ip -4 rule delete priority 99

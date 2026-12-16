@@ -56,7 +56,7 @@ do_start() {
     load_config
     check_stop_requested
     check_deps
-    [[ ! -e "$SESSION_FILE" && ! -e "$TUNNEL_OWNER_FILE" && ! -e "$GUARD_FILE" && ! -e "$PID_FILE" && ! -e "$IPV6_GUARD_FILE" && ! -e "$GATEWAY_FILE" ]] \
+    [[ ! -e "$SESSION_FILE" && ! -e "$TUNNEL_OWNER_FILE" && ! -e "$DIRECT_RULES_FILE" && ! -e "$GUARD_FILE" && ! -e "$PID_FILE" && ! -e "$IPV6_GUARD_FILE" && ! -e "$GATEWAY_FILE" ]] \
         || die "Осталось состояние предыдущего запуска; сначала выполните stop"
     SESSION_ID=""
     session_write || die "Не удалось сохранить режим сессии"
@@ -206,7 +206,7 @@ cleanup() {
     if [[ "$(read_pid "$MANAGER_PID_FILE" 2>/dev/null || true)" == "$$" ]]; then
         rm -f "$MANAGER_PID_FILE"
     fi
-    if (( ${SESSION_OWNED:-0} )) && [[ ! -e "$PID_FILE" && ! -e "$TUNNEL_OWNER_FILE" && ! -e "$GUARD_FILE" && ! -e "$IPV6_GUARD_FILE" && ! -e "$GATEWAY_FILE" ]]; then
+    if (( ${SESSION_OWNED:-0} )) && [[ ! -e "$PID_FILE" && ! -e "$TUNNEL_OWNER_FILE" && ! -e "$DIRECT_RULES_FILE" && ! -e "$GUARD_FILE" && ! -e "$IPV6_GUARD_FILE" && ! -e "$GATEWAY_FILE" ]]; then
         rm -f -- "$SESSION_FILE"
     fi
     release_lock

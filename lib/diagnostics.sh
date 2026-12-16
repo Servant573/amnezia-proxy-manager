@@ -137,7 +137,7 @@ diagnose_runtime() {
     echo '=== Состояние VPN/proxy ==='
     [[ ! -e "$SESSION_FILE" ]] || echo "Сессия: $SESSION_ID ($SESSION_PHASE), VPN=$VPN_ON proxy=$PROXY_ON"
     if ! is_manager_running && ! is_proxy_running && { (( ! ${VPN_ON:-1} )) || ! is_tunnel_up; } &&
-        [[ ! -e "$MANAGER_PID_FILE" && ! -e "$PID_FILE" && ! -e "$TUNNEL_OWNER_FILE" && ! -e "$GUARD_FILE" && ! -e "$IPV6_GUARD_FILE" && ! -e "$GATEWAY_FILE" ]]; then
+        [[ ! -e "$MANAGER_PID_FILE" && ! -e "$PID_FILE" && ! -e "$TUNNEL_OWNER_FILE" && ! -e "$DIRECT_RULES_FILE" && ! -e "$GUARD_FILE" && ! -e "$IPV6_GUARD_FILE" && ! -e "$GATEWAY_FILE" ]]; then
         echo 'Менеджер: STOPPED; туннель: DOWN; 3proxy: STOPPED'
         return 3
     fi

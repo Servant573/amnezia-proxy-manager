@@ -1,6 +1,7 @@
 #!/bin/bash
 
 TUNNEL_OWNED=0
+DIRECT_RULE_PROTO=243
 
 interface_index() {
     local line index
@@ -85,15 +86,21 @@ route_for_ipv4() {
     ip -4 route get "$1" 2>/dev/null | head -1
 }
 
+tunnel_fwmark() {
+    local mark
+    mark=$(run_privileged awg show "$WG_INTERFACE" fwmark) || return 1
+    [[ "$mark" =~ ^(0x[0-9a-fA-F]{1,8}|[1-9][0-9]{0,9})$ ]] || return 1
+    (( mark > 0 && mark <= 4294967295 )) || return 1
+    printf '%s\n' "$mark"
+}
+
 route_for_endpoint() {
     local ip="$1" mark
     # Default routes use awg-quick policy routing. Outer UDP packets carry the
     # interface's fwmark; an unmarked lookup instead follows the VPN default.
     if (( ! ${GATEWAY_ON:-0} )) && [[ -r "$WG_TMP_CONF" ]] &&
         grep -Eq '^AllowedIPs = (.*,[[:space:]]*)?0\.0\.0\.0/0([[:space:]]*,.*)?$' "$WG_TMP_CONF"; then
-        mark=$(run_privileged awg show "$WG_INTERFACE" fwmark) || return 1
-        [[ "$mark" =~ ^(0x[0-9a-fA-F]{1,8}|[1-9][0-9]{0,9})$ ]] || return 1
-        (( mark > 0 && mark <= 4294967295 )) || return 1
+        mark=$(tunnel_fwmark) || return 1
         ip -4 route get "$ip" mark "$mark" 2>/dev/null | head -1
     else
         route_for_ipv4 "$ip"
@@ -150,8 +157,69 @@ effective_tunnel_mtu() {
         | awk '{for (i=1; i<=NF; i++) if ($i == "mtu") {print $(i+1); exit}}'
 }
 
+start_direct_rules() {
+    local boot="$1" mark rules priority prefix tmp
+    local -a prefixes
+    mark=$(tunnel_fwmark) || return 1
+    rules=$(ip -4 -N rule show) || return 1
+    # Keep both rules ahead of awg-quick's VPN lookup. A failed main lookup
+    # must terminate instead of falling through to that VPN rule.
+    priority=$(awk -v table="$((mark))" -v mark="$(printf '0x%x' "$((mark))")" -v proto="$DIRECT_RULE_PROTO" '
+        $0 ~ (" proto " proto "($| )") { owned = 1 }
+        { used[$1 + 0] = 1 }
+        $2 == "not" && $5 == "fwmark" && $6 == mark && $7 == "lookup" && $8 == table { vpn = $1 + 0 }
+        END {
+            if (owned || !vpn) exit 1
+            for (p = vpn - 2; p > 0; p--) {
+                if (!used[p] && !used[p + 1]) { print p; exit }
+            }
+            exit 1
+        }
+    ' <<< "$rules") || {
+        log ERR 'Не найдены свободные приоритеты DIRECT_IPS перед правилом VPN или занят протокол APM'
+        return 1
+    }
+
+    tmp=$(mktemp "${DIRECT_RULES_FILE}.XXXXXX") || return 1
+    if ! printf '%s %s %s\n' "$boot" "$priority" "$DIRECT_IPS" > "$tmp" ||
+        ! mv -f -- "$tmp" "$DIRECT_RULES_FILE"; then
+        rm -f -- "$tmp"
+        return 1
+    fi
+    IFS=',' read -r -a prefixes <<< "$DIRECT_IPS"
+    for prefix in "${prefixes[@]}"; do
+        run_privileged ip -4 rule add pref "$((priority + 1))" to "$prefix" unreachable protocol "$DIRECT_RULE_PROTO" &&
+            run_privileged ip -4 rule add pref "$priority" to "$prefix" lookup main protocol "$DIRECT_RULE_PROTO" || return 1
+    done
+    log INFO "DIRECT_IPS: добавлены правила для ${#prefixes[@]} префиксов"
+}
+
+stop_direct_rules() {
+    [[ -e "$DIRECT_RULES_FILE" ]] || return 0
+    local boot priority list prefix current owned=" proto $DIRECT_RULE_PROTO([[:space:]]|$)"
+    local -a prefixes
+    read -r boot priority list < "$DIRECT_RULES_FILE" || return 1
+    if [[ "$boot" == "$(< /proc/sys/kernel/random/boot_id)" ]]; then
+        is_uint_between "$priority" 1 4294967294 || return 1
+        IFS=',' read -r -a prefixes <<< "$list"
+        for prefix in "${prefixes[@]}"; do
+            is_ipv4_cidr "$prefix" && [[ "$prefix" != */0 ]] || return 1
+            current=$(ip -4 -N rule show pref "$priority" to "$prefix") || return 1
+            if [[ "$current" =~ $owned ]]; then
+                run_privileged ip -4 rule del pref "$priority" to "$prefix" lookup main protocol "$DIRECT_RULE_PROTO" || return 1
+            fi
+            current=$(ip -4 -N rule show pref "$((priority + 1))" to "$prefix") || return 1
+            if [[ "$current" =~ $owned ]]; then
+                run_privileged ip -4 rule del pref "$((priority + 1))" to "$prefix" unreachable protocol "$DIRECT_RULE_PROTO" || return 1
+            fi
+        done
+    fi
+    rm -f -- "$DIRECT_RULES_FILE"
+}
+
 start_tunnel() {
     [[ ! -e "$TUNNEL_OWNER_FILE" ]] || die "Осталось состояние туннеля; сначала выполните stop"
+    [[ ! -e "$DIRECT_RULES_FILE" ]] || die "Осталось состояние DIRECT_IPS; сначала выполните stop"
     if is_tunnel_up; then
         die "Интерфейс $WG_INTERFACE уже существует и не будет изменён"
     fi
@@ -166,6 +234,9 @@ start_tunnel() {
     boot=$(cat /proc/sys/kernel/random/boot_id)
     printf '%s %s %s\n' "$WG_INTERFACE" "$index" "$boot" > "$TUNNEL_OWNER_FILE"
     TUNNEL_OWNED=1
+    if (( ! ${GATEWAY_ON:-0} )) && [[ "$ALLOWED_IPS" == "0.0.0.0/0" && -n "${DIRECT_IPS:-}" ]]; then
+        start_direct_rules "$boot" || die "Не удалось применить правила DIRECT_IPS"
+    fi
 
     sleep 1
     if is_tunnel_up; then
@@ -177,7 +248,7 @@ start_tunnel() {
 }
 
 stop_tunnel() {
-    [[ -f "$TUNNEL_OWNER_FILE" ]] || return 0
+    if [[ ! -f "$TUNNEL_OWNER_FILE" ]]; then stop_direct_rules; return; fi
     local owned_interface owned_index owned_boot current_index
     read -r owned_interface owned_index owned_boot < "$TUNNEL_OWNER_FILE" || return 1
     [[ "$owned_interface" =~ ^[a-zA-Z0-9_=+.-]{1,15}$ && "$owned_interface" != . && "$owned_interface" != .. && "$owned_index" =~ ^[1-9][0-9]*$ ]] || return 1
@@ -200,6 +271,10 @@ stop_tunnel() {
         }
         ! is_tunnel_up || return 1
     fi
+    stop_direct_rules || {
+        log ERR "Не удалось удалить правила DIRECT_IPS; состояние сохранено для повторного stop"
+        return 1
+    }
     # awg-quick suppresses errors from unset_dns/remove_firewall. Check them
     # ourselves, including a retry after the interface has already disappeared.
     local saved_dns prefix="" tables

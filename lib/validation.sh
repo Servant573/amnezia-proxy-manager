@@ -112,6 +112,7 @@ validate_gateway_config() {
         (( ! VPN_ON )) || die 'Политика шлюза без действия tunnel требует VPN_ON=off'
     fi
     [[ -z "$ALLOWED_IPS" && -z "$IPLIST_URLS" && -z "$DNS" ]] || die 'В режиме шлюза оставьте ALLOWED_IPS, IPLIST_URLS и DNS пустыми'
+    [[ -z "$DIRECT_IPS" ]] || die 'DIRECT_IPS не применяется в режиме шлюза'
     [[ "$GATEWAY_MATCH_ACTION" == "$GATEWAY_DEFAULT_ACTION" || -n "$GATEWAY_CIDRS$GATEWAY_CIDR_URLS" ]] \
         || die 'Для разных действий шлюза задайте список IPv4/CIDR'
 }
@@ -183,6 +184,13 @@ validate_vpn_config() {
     for item in ${ALLOWED_IPS//,/ }; do
         is_ipv4 "$item" || is_ipv4_cidr "$item" || die "ALLOWED_IPS: ожидаются IPv4-адреса или CIDR"
     done
+    value="${DIRECT_IPS//[[:space:]]/}"
+    [[ "$value" != ,* && "$value" != *, && "$value" != *,,* ]] || die "Некорректный список DIRECT_IPS"
+    for item in ${DIRECT_IPS//,/ }; do
+        is_ipv4 "$item" && continue
+        is_ipv4_cidr "$item" || die "DIRECT_IPS: ожидаются IPv4-адреса или CIDR"
+    done
+    normalize_direct_ips
 }
 
 validate_proxy_config() {
