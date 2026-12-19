@@ -199,6 +199,16 @@ gateway_zapret2_listener() {
     ' /proc/net/netfilter/nfnetlink_queue
 }
 
+gateway_zapret2_rule() {
+    local direction="$1" peer="$2" remote="$3" port="$4" queue="$GATEWAY_ZAPRET2_QUEUE"
+    if [[ "$direction" == out ]]; then
+        printf 'ip daddr %s udp sport %s udp dport %s ' "$peer" "$port" "$remote"
+    else
+        printf 'ip saddr %s udp sport %s udp dport %s ' "$peer" "$remote" "$port"
+    fi
+    printf 'meta mark & %s == 0x00000000 counter queue flags bypass to %s comment "apm-zapret2-%s"' "$GATEWAY_ZAPRET2_MARK" "$queue" "$queue"
+}
+
 gateway_start_zapret2() {
     local port queue="$GATEWAY_ZAPRET2_QUEUE" peer="$ENDPOINT_CONNECT_HOST"
     if ! gateway_zapret2_listener; then
@@ -212,16 +222,25 @@ gateway_start_zapret2() {
     run_privileged nft -f - <<EOF
 create chain inet apm_gateway zapret2_out { type filter hook output priority mangle; policy accept; }
 create chain inet apm_gateway zapret2_in { type filter hook input priority mangle; policy accept; }
-add rule inet apm_gateway zapret2_out ip daddr $peer udp sport $port udp dport $ENDPOINT_PORT meta mark & $GATEWAY_ZAPRET2_MARK == 0 counter queue flags bypass to $queue comment "apm-zapret2-$queue"
-add rule inet apm_gateway zapret2_in ip saddr $peer udp sport $ENDPOINT_PORT udp dport $port meta mark & $GATEWAY_ZAPRET2_MARK == 0 counter queue flags bypass to $queue comment "apm-zapret2-$queue"
+add rule inet apm_gateway zapret2_out $(gateway_zapret2_rule out "$peer" "$ENDPOINT_PORT" "$port")
+add rule inet apm_gateway zapret2_in $(gateway_zapret2_rule in "$peer" "$ENDPOINT_PORT" "$port")
 EOF
 }
 
 gateway_zapret2_ready() {
-    local table="$1" chain body
-    for chain in zapret2_out zapret2_in; do
-        body=$(gateway_chain_body "$chain" <<< "$table") || return 1
-        [[ "$body" == *'queue flags bypass'*"comment \"apm-zapret2-$GATEWAY_ZAPRET2_QUEUE\""* ]] || return 1
+    local table="$1" direction body expected port endpoint peer remote
+    port=$(run_privileged awg show "$WG_INTERFACE" listen-port) || return 1
+    endpoint=$(run_privileged awg show "$WG_INTERFACE" endpoints) || return 1
+    # The gateway profile has exactly one outgoing peer.
+    [[ "$endpoint" =~ ^[^[:space:]]+[[:blank:]]+([^[:space:]]+)$ ]] || return 1
+    endpoint="${BASH_REMATCH[1]}"
+    peer="${endpoint%:*}"; remote="${endpoint##*:}"
+    is_ipv4 "$peer" && is_uint_between "$remote" 1 65535 && is_uint_between "$port" 1 65535 || return 1
+    for direction in out in; do
+        body=$(gateway_chain_body "zapret2_$direction" <<< "$table") || return 1
+        expected="type filter hook ${direction}put priority -150; policy accept;"
+        expected+=$(gateway_zapret2_rule "$direction" "$peer" "$remote" "$port")
+        [[ "${body//[[:space:]]/}" == "${expected//[[:space:]]/}" ]] || return 1
     done
     gateway_zapret2_listener
 }

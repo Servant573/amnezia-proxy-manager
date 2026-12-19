@@ -95,7 +95,7 @@ assert_eq "amn-test" "$WG_INTERFACE" "имя интерфейса"
     grep -Fq 'hook input' "$TEST_TMP/zapret-rules"
     grep -Fq 'ip daddr 198.51.100.1 udp sport 40001 udp dport 51820' "$TEST_TMP/zapret-rules"
     grep -Fq 'ip saddr 198.51.100.1 udp sport 51820 udp dport 40001' "$TEST_TMP/zapret-rules"
-    assert_eq 2 "$(grep -cF 'meta mark & 0x40000000 == 0 counter queue flags bypass to 0' "$TEST_TMP/zapret-rules")" 'отбор обоих направлений'
+    assert_eq 2 "$(grep -cF 'meta mark & 0x40000000 == 0x00000000 counter queue flags bypass to 0' "$TEST_TMP/zapret-rules")" 'отбор обоих направлений'
     sed -i 's/GATEWAY_ZAPRET2_QUEUE=0/GATEWAY_ZAPRET2_QUEUE=65536/' "$gateway"
     if (load_config) >/dev/null; then fail 'принят номер NFQUEUE вне диапазона'; fi
     sed -i 's/GATEWAY_ZAPRET2_QUEUE=65536/GATEWAY_ZAPRET2_QUEUE=200/;s/GATEWAY_ON=on/GATEWAY_ON=off/' "$gateway"

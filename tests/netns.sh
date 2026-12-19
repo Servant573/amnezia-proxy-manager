@@ -52,6 +52,40 @@ stop_guard
 [[ ! -e "$GUARD_FILE" ]] || exit 1
 echo 'OK: kernel blocks underlay and replacement interface; permits VPN output'
 
+# Verify the actual nft serialization, including queue zero and stale comments.
+(
+    ENDPOINT_CONNECT_HOST=198.51.100.1
+    ENDPOINT_PORT=51820
+    gateway_zapret2_listener() { return 0; }
+    peer_a=$'peer-a\t198.51.100.1:51820'
+    peer_b=$'peer-b\t198.51.100.2:51820'
+    run_privileged() {
+        case "$*" in
+            "awg show $WG_INTERFACE listen-port") echo 40001 ;;
+            "awg show $WG_INTERFACE endpoints") echo "$peers" ;;
+            *) "$@" ;;
+        esac
+    }
+    for GATEWAY_ZAPRET2_QUEUE in 0 200; do
+        nft add table inet apm_gateway
+        gateway_start_zapret2
+        rules=$(nft -s -y -t list table inet apm_gateway)
+        peers="$peer_a"
+        gateway_zapret2_ready "$rules"
+        for peers in "" "$peer_b" "$peer_a"$'\n'"$peer_b" "$peer_b"$'\n'"$peer_a"; do
+            if gateway_zapret2_ready "$rules"; then echo 'Missing, wrong or multiple peers accepted'; exit 1; fi
+        done
+        peers="$peer_a"
+        if gateway_zapret2_ready "${rules/queue flags bypass to $GATEWAY_ZAPRET2_QUEUE /queue flags bypass to 201 }"; then
+            echo 'Wrong NFQUEUE accepted with original comment'; exit 1
+        fi
+        if gateway_zapret2_ready "${rules/udp dport 40001/udp dport 40002}"; then
+            echo 'Wrong inbound port accepted'; exit 1
+        fi
+        nft delete table inet apm_gateway
+    done
+)
+
 # Reproduce awg-quick full-tunnel policy routing using dummy interfaces.
 WG_TMP_CONF="$TEST_TMP/full.conf"
 printf 'AllowedIPs = 0.0.0.0/0\n' > "$WG_TMP_CONF"
