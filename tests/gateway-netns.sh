@@ -221,6 +221,7 @@ write_config direct tunnel 203.0.113.8/29 203.0.113.11/32
 apm gateway firewall | at "$gateway" nft -f -
 blocked 10
 start_gateway
+at "$exit_node" ping -4 -q -I awg-vps -c 3 -W 1 10.20.0.2 >/dev/null
 snapshot=$(apm status) || { echo "$snapshot" >&2; exit 1; }
 grep -F 'Транзит: правила IPv4 загружены' <<< "$snapshot"
 grep -F 'Принудительный VPN: правило активно' <<< "$snapshot"
@@ -306,6 +307,7 @@ apm stop
 wait "$manager" || true
 manager=
 [[ -z "$(at "$gateway" ip -4 rule show pref 11001)" ]]
+[[ -z "$(at "$gateway" ip -4 rule show pref 11002)" ]]
 if apm gateway explain 203.0.113.10 >/dev/null 2>&1; then exit 1; fi
 apm gateway history | grep -F 'Последний handshake'
 blocked 10

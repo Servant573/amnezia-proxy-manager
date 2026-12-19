@@ -40,7 +40,13 @@ do_gateway_explain() {
 }
 
 gateway_vpn_route() {
-    local route rule
+    local route rule sources source replies
+    read -r _ _ _ _ _ sources < "$GATEWAY_FILE" || return 1
+    [[ -n "$sources" ]] || return 1
+    replies=$(gateway_reply_rules) || return 1
+    for source in $sources; do
+        grep -Fxq -- "$source" <<< "$replies" || return 1
+    done
     route=$(ip -4 route show table "$GATEWAY_ROUTE_TABLE" dev "$WG_INTERFACE" 2>/dev/null) || return 1
     rule=$(gateway_policy_rule "$GATEWAY_INGRESS_IF" 2>/dev/null) || return 1
     [[ -n "$rule" && "${route%% *}" == default && "$route" != *linkdown* ]] || return 1

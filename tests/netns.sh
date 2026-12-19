@@ -213,6 +213,43 @@ ip -4 route flush table 51820
 ip -4 route delete default dev vpn-audit
 echo 'OK: full VPN policy routing and marked endpoint loop checks passed'
 
+# A local reply has a source address but no socket bound to the tunnel.
+(
+    SESSION_ID=$(cat /proc/sys/kernel/random/uuid)
+    GATEWAY_INGRESS_IF=in-audit
+    GATEWAY_WAN_IF=wan-audit
+    GATEWAY_MATCH_ACTION=tunnel
+    GATEWAY_DEFAULT_ACTION=tunnel
+    VPN_ON=1
+    ADDRESS=198.18.0.2/24,10.8.1.4/32
+    ip link add in-audit type dummy
+    ip link set in-audit up
+    ip addr add 192.0.2.1/24 dev in-audit
+    ip addr add 10.8.1.4/32 dev vpn-audit
+    ip route add default dev wan-audit
+    gateway_firewall | nft -f -
+    gateway_prepare
+    gateway_activate "" ""
+    gateway_vpn_route >/dev/null
+    for src in 198.18.0.2 10.8.1.4; do
+        route_uses_interface "$(ip -4 route get 10.8.1.0 from "$src")" vpn-audit
+    done
+    route_uses_interface "$(ip -4 route get 10.8.1.0)" wan-audit
+    route_uses_interface "$(ip -4 route get 10.8.1.0 from 192.0.2.5 iif in-audit mark 0x41504d02)" wan-audit
+    ip -4 rule del pref 11002 from 10.8.1.4 iif lo lookup 28642 protocol 242
+    ip -4 rule add pref 11002 from 10.8.1.4 iif lo lookup 28642 protocol static
+    if gateway_vpn_route >/dev/null; then echo 'Missing APM reply rule accepted'; exit 1; fi
+    ip link del vpn-audit
+    stop_gateway
+    [[ -z "$(gateway_reply_rules)" ]]
+    ip -4 rule show pref 11002 | grep -q 'from 10.8.1.4'
+    ip -4 rule del pref 11002 from 10.8.1.4 iif lo lookup 28642 protocol static
+    ip link del in-audit
+    ip route del default dev wan-audit
+    nft delete table inet apm_gateway
+)
+echo 'OK: gateway replies use only tunnel sources and preserve foreign rules'
+
 # IPv6 has a real route before blocking; failure cannot be attributed to an
 # absent AAAA answer or absent IPv6 connectivity. Everything stays in this netns.
 ip link set lo up
