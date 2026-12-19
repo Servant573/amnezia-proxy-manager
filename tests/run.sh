@@ -376,7 +376,7 @@ client = {
     "hostName": "198.51.100.1", "port": 51820, "persistent_keep_alive": "25",
 }
 native = ""
-if version == "3.1":
+if version in ("3.1", "bool"):
     container = "amnezia-awg2"
     awg.update(protocol_version="3.1", S4="12", RandomTrailers="off", DisableCookies="on")
     client.update(
@@ -385,6 +385,9 @@ if version == "3.1":
         RejectAfterTime="150-180", KeepaliveTimeout="5-15", MaxHandshakeAttempts="15-20",
     )
     native = "ContentPaddingAddition = 12-36\n"
+if version == "bool":
+    client["RandomTrailers"] = False
+    awg["DisableCookies"] = True
 if mtu == "native":
     native += "MTU = 1376\n"
 else:
@@ -456,6 +459,15 @@ for line in \
     grep -Fqx "$line" "$WG_TMP_CONF" || fail "параметр 3.1 не попал во временный конфиг: $line"
 done
 rm -f -- "$WG_TMP_CONF"
+
+(
+    printf '%s\n' WG_INTERFACE=amn-test PROXY_ON=off "VPN_LINK=$(make_vpn_link compressed 1280 bool)" > "$CONFIG_FILE"
+    load_config >/dev/null
+    generate_wg_config >/dev/null
+    grep -Fxq 'RandomTrailers = 0' "$WG_TMP_CONF" || fail 'JSON false потерян'
+    grep -Fxq 'DisableCookies = 1' "$WG_TMP_CONF" || fail 'JSON true потерян'
+    rm -f -- "$WG_TMP_CONF"
+)
 
 printf '%s\n' \
     'WG_INTERFACE=amn-test' \

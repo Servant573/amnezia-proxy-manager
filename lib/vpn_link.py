@@ -152,7 +152,10 @@ def extract(config):
                 "HeaderProtectionKey", "ContentPaddingAddition", "RandomTrailers", "DisableCookies",
                 "RekeyAfterTime", "RekeyTimeout", "RejectAfterTime",
                 "KeepaliveTimeout", "MaxHandshakeAttempts"):
-        result[key] = first_nonempty(client.get(key), awg.get(key), conf.get(key))
+        values = (client.get(key), awg.get(key), conf.get(key))
+        if key in ("RandomTrailers", "DisableCookies"):
+            values = tuple(int(v) if isinstance(v, bool) else v for v in values)
+        result[key] = first_nonempty(*values)
 
     mtu = first_nonempty(client.get("mtu"), conf.get("MTU"))
     if re.fullmatch(r"[0-9]{1,4}", mtu):
