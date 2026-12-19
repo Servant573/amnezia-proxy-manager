@@ -17,7 +17,7 @@ make dist
 ```
 
 Версия читается из VERSION в bin/amnezia-proxy. Для неё обязателен раздел в
-CHANGELOG.md. Текущая подготовленная версия — 0.10.0.
+CHANGELOG.md. Текущая подготовленная версия — 0.10.1.
 
 Результат: `dist/apm-<версия>-linux.tar.gz` и одноимённый файл `.sha256`.
 Внутри — один каталог с версией и RELEASE.json: платформа, лицензия, SHA256
@@ -39,9 +39,9 @@ Python/zlib архив воспроизводим независимо
 ## Проверка пользователем
 
 ```bash
-sha256sum --check apm-0.10.0-linux.tar.gz.sha256
-tar -xzf apm-0.10.0-linux.tar.gz
-cd apm-0.10.0-linux
+sha256sum --check apm-0.10.1-linux.tar.gz.sha256
+tar -xzf apm-0.10.1-linux.tar.gz
+cd apm-0.10.1-linux
 make install
 if [ "$(id -u)" -ne 0 ]; then export PATH="$HOME/.local/bin:$PATH"; fi
 apm --version
@@ -67,8 +67,8 @@ apm ui
 текущий HEAD. Например, после успешного CI для релизного коммита:
 
 ```bash
-git tag -a v0.10.0 <проверенный-коммит> -m "apm v0.10.0"
-git push origin refs/tags/v0.10.0
+git tag -a v0.10.1 <проверенный-коммит> -m "apm v0.10.1"
+git push origin refs/tags/v0.10.1
 ```
 
 Существующий v0.3.0 не перемещается. Теги, push и публикация не выполняются
