@@ -43,7 +43,7 @@ sha256sum --check apm-0.10.0-linux.tar.gz.sha256
 tar -xzf apm-0.10.0-linux.tar.gz
 cd apm-0.10.0-linux
 make install
-export PATH="$HOME/.local/bin:$PATH"
+if [ "$(id -u)" -ne 0 ]; then export PATH="$HOME/.local/bin:$PATH"; fi
 apm --version
 apm config init
 apm ui

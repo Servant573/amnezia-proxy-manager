@@ -14,8 +14,11 @@ VPN-трафик через второй туннель, напрямую или
 
 ```bash
 make install
-export PATH="$HOME/.local/bin:$PATH"
 ```
+
+При стандартной установке от root на VPS команда `apm` сразу доступна через
+`/usr/local/bin/apm`. Для обычного пользователя, если `~/.local/bin` отсутствует
+в `PATH`, выполните `export PATH="$HOME/.local/bin:$PATH"`.
 
 Создайте конфиг:
 

@@ -164,6 +164,13 @@ def main():
             + 'exec "$APP_ROOT"/' + entry + ' "$@"\n')
     links = {target(datadir / APP): str(libexec / APP / 'current/share'),
              target(datadir / 'doc' / APP): str(libexec / APP / 'current/share/doc')}
+    # Root's SSH PATH often omits ~/.local/bin. Keep systemd's existing entry point.
+    if (not stage and os.geteuid() == 0 and prefix == Path(pwd.getpwuid(0).pw_dir) / '.local'
+            and bindir == prefix / 'bin' and libexec == prefix / 'libexec'):
+        cli = Path('/usr/local/bin/apm')
+        no_symlinks(cli.parent)
+        if action == 'install' or (cli.is_symlink() and os.readlink(cli) == str(bindir / 'apm')):
+            links[cli] = str(bindir / 'apm')
     public = [*wrappers, *links]
     if len(set(public)) != len(public):
         fail('Каталоги команд и данных создают конфликтующие пути')
