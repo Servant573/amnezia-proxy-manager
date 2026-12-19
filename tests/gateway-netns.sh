@@ -161,6 +161,8 @@ PROXY_ON=off
 GATEWAY_ON=on
 GATEWAY_INGRESS_IF=awg-in
 GATEWAY_WAN_IF=wan
+GATEWAY_INGRESS_HOST=100.64.0.2
+GATEWAY_INGRESS_CONFIG=$work/awg-in.conf
 GATEWAY_CIDRS=$cidrs
 GATEWAY_MATCH_ACTION=$1
 GATEWAY_DEFAULT_ACTION=$2
@@ -221,6 +223,86 @@ write_config direct tunnel 203.0.113.8/29 203.0.113.11/32
 apm gateway firewall | at "$gateway" nft -f -
 blocked 10
 start_gateway
+# Issue a second profile on the running gateway, then use its actual credentials.
+cat > "$work/awg-in.conf" <<EOF
+[Interface]
+Address = 10.10.0.1/24, fd00:10::1/64
+PrivateKey = $(< "$work/ingress.key")
+ListenPort = 51820
+[Peer]
+PublicKey = $(< "$work/phone.pub")
+AllowedIPs = 10.10.0.2/32, fd00:10::2/128
+EOF
+mkdir "$work/fail-set"
+cat > "$work/fail-set/awg" <<EOF
+#!/bin/bash
+[[ "\$1" != set ]] || exit 1
+exec "$(command -v awg)" "\$@"
+EOF
+chmod 700 "$work/fail-set/awg"
+cp "$work/awg-in.conf" "$work/before"
+if PATH="$work/fail-set:$PATH" apm create link failed > "$work/failed" 2> "$work/error"; then exit 1; fi
+grep -q 'Ошибка awg set' "$work/error"
+[[ ! -s "$work/failed" ]]
+cmp "$work/awg-in.conf" "$work/before"
+apm create link "Планшет" > "$work/profile"
+if apm create link "планшет" >/dev/null 2>&1; then exit 1; fi
+apm create link laptop > "$work/laptop"
+grep -q '10.10.0.4/32, fd00:10::4/128' "$work/laptop"
+[[ $(at "$gateway" awg show awg-in peers | wc -l) == 3 ]]
+python3 -B - "$work" "$project" <<'PY'
+import io
+import json
+from pathlib import Path
+import sys
+import qrcode
+
+work = Path(sys.argv[1])
+sys.path.insert(0, sys.argv[2] + '/lib')
+from vpn_link import decode_link, find_awg, parse_conf
+
+lines = (work / 'profile').read_text().splitlines(keepends=True)
+link = next(line.strip() for line in lines if line.startswith('vpn://'))
+qr = qrcode.QRCode(error_correction=qrcode.constants.ERROR_CORRECT_L)
+qr.add_data(link, optimize=0)
+output = io.StringIO()
+qr.print_ascii(out=output, invert=True)
+assert (work / 'profile').read_text().endswith(output.getvalue())
+config = json.loads(find_awg(decode_link(link))['last_config'])['config']
+fields = parse_conf(config)
+assert fields['Address'] == '10.10.0.3/32, fd00:10::3/128'
+assert fields['Endpoint'] == '100.64.0.2:51820'
+assert fields['PrivateKey'] not in (work / 'awg-in.conf').read_text()
+assert (work / 'ingress.key').read_text().strip() not in str(decode_link(link))
+(work / 'tablet.conf').write_text(config)
+PY
+at "$phone" ip link add tablet type amneziawg
+awg-quick strip "$work/tablet.conf" | at "$phone" awg setconf tablet /dev/stdin
+at "$phone" ip addr add 10.10.0.3/32 dev tablet
+at "$phone" ip link set tablet up
+at "$phone" ip route add 203.0.113.20/32 dev tablet
+expect_exit 20 198.51.100.1
+apm devices > "$work/devices"
+grep -Eq '^Планшет +10[.]10[.]0[.]3, fd00:10::3 +[0-9]{4}-.* +[1-9][0-9.]* [^ ]+ +[1-9][0-9.]* ' "$work/devices"
+grep -Eq '^laptop .*никогда +0 Б +0 Б' "$work/devices"
+grep -Fq '[вручную]' "$work/devices"
+if grep -Eq 'vpn://|[A-Za-z0-9+/]{43}=' "$work/devices"; then exit 1; fi
+cp "$work/awg-in.conf" "$work/before"
+if PATH="$work/fail-set:$PATH" apm revoke link Планшет 2> "$work/error"; then exit 1; fi
+grep -q 'Ошибка awg set' "$work/error"
+cmp "$work/awg-in.conf" "$work/before"
+expect_exit 20 198.51.100.1
+apm revoke link планшет
+blocked 20
+if apm revoke link Планшет >/dev/null 2>&1; then exit 1; fi
+if apm revoke link вручную >/dev/null 2>&1; then exit 1; fi
+apm devices > "$work/remaining"
+grep -q '^laptop ' "$work/remaining"
+if grep -q 'Планшет' "$work/remaining" "$work/awg-in.conf"; then exit 1; fi
+[[ $(at "$gateway" awg show awg-in peers | wc -l) == 2 ]]
+at "$phone" ip link del tablet
+expect_exit 20 198.51.100.1
+echo 'OK: independent CLI profile, terminal QR, original peer and VPS2 exit'
 at "$exit_node" ping -4 -q -I awg-vps -c 3 -W 1 10.20.0.2 >/dev/null
 snapshot=$(apm status) || { echo "$snapshot" >&2; exit 1; }
 grep -F 'Транзит: правила IPv4 загружены' <<< "$snapshot"

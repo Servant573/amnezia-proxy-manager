@@ -58,6 +58,9 @@ export ALL_PROXY=socks5h://127.0.0.1:8080
 | `diagnose --watch [секунды]` | Замер DNS и HTTPS через исходящий VPN шлюза |
 | `gateway explain <IPv4>` | Действие активной политики для назначения |
 | `gateway history` | Последние замеры и интервалы сбоев исходящего VPN |
+| `create link <имя>` | [Добавить устройство и вывести ссылку и QR-код на VPS №1](docs/CONFIGURATION.md#выдача-профиля-из-терминала) |
+| `devices` | [Адреса, последнее рукопожатие и трафик устройств](docs/CONFIGURATION.md#статистика-и-отзыв-доступа) |
+| `revoke link <имя>` | Отозвать профиль устройства без перезапуска шлюза |
 | `gateway snapshot` | Состояние шлюза и история замеров в JSON |
 | `ui` | Веб-панель шлюза с редактором, проверкой конфига и пробным применением |
 | `test` | Проверка upstream-прокси |
@@ -81,4 +84,4 @@ export ALL_PROXY=socks5h://127.0.0.1:8080
 Тесты в изолированном контейнере: `bash tests/docker.sh`.
 Линтеры: `bash tests/lint.sh` (ShellCheck 0.11.0, actionlint 1.7.12).
 Сетевой тест шлюза с двумя AmneziaWG-туннелями: `bash tests/gateway-netns.sh`
-(нужны модуль AmneziaWG и разрешённые user/network namespaces).
+(нужны модуль AmneziaWG, python3-qrcode и разрешённые user/network namespaces).

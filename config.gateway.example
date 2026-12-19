@@ -2,6 +2,9 @@
 GATEWAY_ON=on
 GATEWAY_INGRESS_IF=awg-in
 GATEWAY_WAN_IF=eth0
+# Для apm create link при нестандартном пути или за NAT
+# GATEWAY_INGRESS_CONFIG=/etc/amnezia/amneziawg/awg-in.conf
+# GATEWAY_INGRESS_HOST=vpn.example.org
 VPN_ON=on
 PROXY_ON=off
 

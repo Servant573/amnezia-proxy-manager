@@ -62,6 +62,9 @@ apm ${VERSION}
   doctor [--sandbox]  Проверить зависимости без изменения системы
   config init [--gateway]  Создать конфиг, сохранив существующий файл
   config validate  Проверить конфиг без сети и изменения файлов
+  create link <имя>  Добавить устройство на входящий AmneziaWG и вывести vpn:// и QR-код
+  devices     Показать адреса, последнее рукопожатие и трафик устройств
+  revoke link <имя>  Отозвать доступ устройства, созданного через APM
   gateway firewall  Вывести базовые правила nftables для шлюза
   gateway explain <IPv4>  Показать действие активной политики для назначения
   gateway history  Показать недавние замеры исходящего VPN
@@ -131,6 +134,19 @@ main() {
     if [[ "$command" == config && $# == 1 && "$1" == validate ]]; then
         ( LOG_TO_FILE=0; load_config; echo "Конфиг корректен" )
         return $?
+    fi
+    if [[ "$command" == create || "$command" == revoke || "$command" == devices ]]; then
+        if [[ "$command" == devices ]]; then
+            [[ $# == 0 ]] || { echo 'Использование: apm devices' >&2; return 2; }
+        elif [[ $# != 2 || "${1:-}" != link ]]; then
+            echo "Использование: apm $command link <имя>" >&2
+            return 2
+        fi
+        LOG_TO_FILE=0
+        load_config >&2
+        (( GATEWAY_ON )) || die 'GATEWAY_ON выключен'
+        exec python3 -B "$PROJECT_ROOT/lib/create_link.py" "$command" "${2:-}" "$GATEWAY_INGRESS_IF" "$GATEWAY_WAN_IF" \
+            "${GATEWAY_INGRESS_CONFIG:-/etc/amnezia/amneziawg/$GATEWAY_INGRESS_IF.conf}" "${GATEWAY_INGRESS_HOST:-}"
     fi
     if [[ "$command" == ui ]]; then
         local ui_dir="$PROJECT_ROOT/lib/ui"
