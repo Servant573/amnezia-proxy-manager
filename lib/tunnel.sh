@@ -157,8 +157,31 @@ effective_tunnel_mtu() {
         | awk '{for (i=1; i<=NF; i++) if ($i == "mtu") {print $(i+1); exit}}'
 }
 
+# awg-quick installs the default route before we can inspect its fwmark.
+# Keep the guard until teardown: main can itself route connected subnets via AWG.
+# Priority zero means the guard was recorded before policy rule installation.
+start_direct_guard() {
+    local boot="$1" table="$2"
+    printf '%s 0 %s %s %s\n' "$boot" "$DIRECT_IPS" "$table" "$WG_INTERFACE" > "$DIRECT_RULES_FILE" || return 1
+    TUNNEL_OWNED=1
+    run_privileged nft -f - <<EOF
+create table ip $table
+add chain ip $table protect { type filter hook postrouting priority 0; policy accept; }
+add rule ip $table protect oifname "$WG_INTERFACE" ip daddr { $DIRECT_IPS } counter drop
+EOF
+}
+
+stop_direct_guard() {
+    local table="$1" tables
+    [[ "$table" =~ ^apm_direct_${UID}_[0-9a-f]{32}$ ]] || return 1
+    tables=$(run_privileged nft list tables) || return 1
+    if grep -Fxq "table ip $table" <<< "$tables"; then
+        run_privileged nft delete table ip "$table" || return 1
+    fi
+}
+
 start_direct_rules() {
-    local boot="$1" mark rules priority prefix tmp
+    local boot="$1" guard="${2:-}" mark rules priority prefix tmp
     local -a prefixes
     mark=$(tunnel_fwmark) || return 1
     rules=$(ip -4 -N rule show) || return 1
@@ -181,7 +204,7 @@ start_direct_rules() {
     }
 
     tmp=$(mktemp "${DIRECT_RULES_FILE}.XXXXXX") || return 1
-    if ! printf '%s %s %s\n' "$boot" "$priority" "$DIRECT_IPS" > "$tmp" ||
+    if ! printf '%s %s %s %s %s\n' "$boot" "$priority" "$DIRECT_IPS" "$guard" "${guard:+$WG_INTERFACE}" > "$tmp" ||
         ! mv -f -- "$tmp" "$DIRECT_RULES_FILE"; then
         rm -f -- "$tmp"
         return 1
@@ -196,10 +219,22 @@ start_direct_rules() {
 
 stop_direct_rules() {
     [[ -e "$DIRECT_RULES_FILE" ]] || return 0
-    local boot priority list prefix current owned=" proto $DIRECT_RULE_PROTO([[:space:]]|$)"
+    local boot priority list guard interface links prefix current owned=" proto $DIRECT_RULE_PROTO([[:space:]]|$)"
     local -a prefixes
-    read -r boot priority list < "$DIRECT_RULES_FILE" || return 1
+    read -r boot priority list guard interface < "$DIRECT_RULES_FILE" || return 1
     if [[ "$boot" == "$(< /proc/sys/kernel/random/boot_id)" ]]; then
+        if [[ -n "$guard" ]]; then
+            # A failed index lookup can leave a live interface without tunnel.owner.
+            valid_interface_name "$interface" || return 1
+            if ! links=$(ip -o link show) || ! awk -v dev="$interface" '
+                { sub(/[@:].*/, "", $2); if ($2 == dev) exit 1 }
+            ' <<< "$links"; then
+                log ERR "Удаление интерфейса $interface не подтверждено; защита DIRECT_IPS сохранена"
+                return 1
+            fi
+            stop_direct_guard "$guard" || return 1
+            if [[ "$priority" == 0 ]]; then rm -f -- "$DIRECT_RULES_FILE"; return; fi
+        fi
         is_uint_between "$priority" 1 4294967294 || return 1
         IFS=',' read -r -a prefixes <<< "$list"
         for prefix in "${prefixes[@]}"; do
@@ -225,17 +260,21 @@ start_tunnel() {
     fi
 
     generate_wg_config
+    local index boot guard=""
+    boot=$(cat /proc/sys/kernel/random/boot_id)
+    if (( ! ${GATEWAY_ON:-0} )) && [[ "$ALLOWED_IPS" == "0.0.0.0/0" && -n "${DIRECT_IPS:-}" ]]; then
+        guard="apm_direct_${UID}_${SESSION_ID//-/}"
+        start_direct_guard "$boot" "$guard" || die "Не удалось защитить DIRECT_IPS при запуске"
+    fi
     log INFO "Поднимаю AmneziaWG ($WG_INTERFACE)..."
     if ! sudo awg-quick up "$WG_TMP_CONF"; then
         die "awg-quick up завершился с ошибкой"
     fi
-    local index boot
-    index=$(interface_index "$WG_INTERFACE")
-    boot=$(cat /proc/sys/kernel/random/boot_id)
+    index=$(interface_index "$WG_INTERFACE") || die "Не удалось определить индекс $WG_INTERFACE"
     printf '%s %s %s\n' "$WG_INTERFACE" "$index" "$boot" > "$TUNNEL_OWNER_FILE"
     TUNNEL_OWNED=1
-    if (( ! ${GATEWAY_ON:-0} )) && [[ "$ALLOWED_IPS" == "0.0.0.0/0" && -n "${DIRECT_IPS:-}" ]]; then
-        start_direct_rules "$boot" || die "Не удалось применить правила DIRECT_IPS"
+    if [[ -n "$guard" ]]; then
+        start_direct_rules "$boot" "$guard" || die "Не удалось применить правила DIRECT_IPS"
     fi
 
     sleep 1

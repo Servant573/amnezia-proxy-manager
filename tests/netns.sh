@@ -112,6 +112,64 @@ verify_tunnel_routes >/dev/null
     original_routes=$(ip -4 route show table main)
     DIRECT_IPS=203.0.113.0/24
     boot=$(< /proc/sys/kernel/random/boot_id)
+    guard="apm_direct_${UID}_${boot//-/}"
+    # A failed awg-quick must already be guarded, even before tunnel ownership.
+    if (
+        SESSION_ID="$boot"
+        WG_INTERFACE=vpn-failed
+        ALLOWED_IPS=0.0.0.0/0
+        generate_wg_config() { :; }
+        awg-quick() {
+            nft list table ip "$guard" > "$TEST_TMP/before-up"
+            return 1
+        }
+        start_tunnel >/dev/null
+    ); then echo 'Failed awg-quick accepted'; exit 1; fi
+    grep -Fq 'oifname "vpn-failed"' "$TEST_TMP/before-up"
+    stop_tunnel
+    [[ ! -e "$DIRECT_RULES_FILE" ]]
+    (
+        SESSION_ID="$boot"
+        WG_INTERFACE=vpn-connected
+        WG_TMP_CONF="$RUNTIME_DIR/$WG_INTERFACE.conf"
+        ALLOWED_IPS=0.0.0.0/0
+        PROXY_ON=0
+        generate_wg_config() { printf 'AllowedIPs = 0.0.0.0/0\n' > "$WG_TMP_CONF"; }
+        run_privileged() {
+            case "$*" in
+                "awg show $WG_INTERFACE fwmark") echo 0xca6c ;;
+                "awg-quick down $WG_TMP_CONF") ip link delete "$WG_INTERFACE" ;;
+                *) "$@" ;;
+            esac
+        }
+        awg-quick() {
+            ip link add "$WG_INTERFACE" type dummy
+            ip link set "$WG_INTERFACE" up
+            ip addr add 203.0.113.2/25 dev "$WG_INTERFACE"
+            echo test > /dev/udp/203.0.113.50/53 2>/dev/null || true
+        }
+        if (interface_index() { return 1; }; start_tunnel >/dev/null); then
+            echo 'Failed interface lookup accepted'; exit 1
+        fi
+        [[ ! -e "$TUNNEL_OWNER_FILE" ]]
+        if (WG_INTERFACE=other; stop_tunnel >/dev/null); then echo 'Live unowned tunnel unguarded'; exit 1; fi
+        nft list table ip "$guard" | grep -q 'counter packets 1 '
+        ip link delete "$WG_INTERFACE"
+        if (ip() { return 1; }; stop_tunnel >/dev/null); then echo 'Failed link inspection ignored'; exit 1; fi
+        nft list table ip "$guard" >/dev/null
+        stop_tunnel
+        [[ ! -e "$DIRECT_RULES_FILE" ]]
+
+        start_tunnel >/dev/null
+        route_uses_interface "$(route_for_ipv4 203.0.113.50)" "$WG_INTERFACE"
+        route_uses_interface "$(route_for_ipv4 203.0.113.150)" wan-audit
+        echo test > /dev/udp/203.0.113.50/53 2>/dev/null || true
+        echo test > /dev/udp/203.0.113.150/53
+        nft list table ip "$guard" | grep -q 'counter packets 2 '
+        stop_tunnel >/dev/null
+        [[ ! -e "$DIRECT_RULES_FILE" && ! -e "$TUNNEL_OWNER_FILE" ]]
+        if nft list table ip "$guard" &>/dev/null; then echo 'Stale DIRECT guard'; exit 1; fi
+    )
     start_direct_rules "$boot"
     route_uses_interface "$(route_for_ipv4 203.0.113.0)" direct-audit
     route_uses_interface "$(route_for_ipv4 203.0.113.50)" wan-audit
