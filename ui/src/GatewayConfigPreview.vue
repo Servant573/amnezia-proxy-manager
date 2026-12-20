@@ -12,6 +12,7 @@ const emit = defineEmits<{ close: []; settings: [value: GatewaySettings] }>()
 const dialog = ref<HTMLDialogElement | null>(null)
 const settings = ref({ ...props.gateway })
 const vpnLink = ref('')
+const ingressDefaults = ref('')
 const initiallyForced = Boolean(settings.value.forceCidrs || settings.value.forceUrls)
 const review = computed(() => inspectGateway(props.topology, settings.value))
 const status = ref<'idle' | 'checking' | 'valid' | 'invalid'>('idle')
@@ -21,7 +22,7 @@ const demoMode = import.meta.env.DEV || new URLSearchParams(location.search).has
 let request: AbortController | undefined
 
 function config(profile: string) {
-  return renderGatewayConfig(settings.value, review.value.usesTunnel, review.value.tunnel, profile)
+  return renderGatewayConfig(settings.value, review.value.usesTunnel, review.value.tunnel, profile) + ingressDefaults.value
 }
 
 const preview = computed(() => config(vpnLink.value ? '••••••••' : '<профиль AmneziaWG>'))
@@ -32,6 +33,7 @@ watch([settings, vpnLink, review], () => {
   status.value = 'idle'
   message.value = ''
   checked.value = null
+  ingressDefaults.value = ''
 }, { deep: true })
 
 onMounted(() => dialog.value?.showModal())
@@ -44,6 +46,7 @@ async function validate() {
   status.value = 'checking'
   message.value = ''
   checked.value = null
+  ingressDefaults.value = ''
   const profileLink = review.value.usesTunnel ? vpnLink.value.trim() : ''
   const tunnel = review.value.tunnel
   if (tunnel && profileLink) {
@@ -72,11 +75,14 @@ async function validate() {
       signal: AbortSignal.any([check.signal, AbortSignal.timeout(15_000)]),
     })
     if (!response.ok) throw new Error('Config validation unavailable')
-    const result: { valid: boolean; message: string; ticket?: string } = await response.json()
+    const result: { valid: boolean; message: string; ticket?: string; ingressDefaults?: string } = await response.json()
     if (check.signal.aborted) return
     status.value = result.valid ? 'valid' : 'invalid'
     message.value = result.message
-    if (result.valid && result.ticket) checked.value = { config: draftConfig, ticket: result.ticket }
+    if (result.valid && result.ticket) {
+      ingressDefaults.value = result.ingressDefaults ?? ''
+      checked.value = { config: draftConfig + ingressDefaults.value, ticket: result.ticket }
+    }
   } catch {
     if (check.signal.aborted) return
     status.value = 'invalid'

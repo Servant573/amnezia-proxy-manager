@@ -296,3 +296,6 @@ h1 { margin: 0; font-size: clamp(29px, 4.5vw, 46px); line-height: 1.1; font-weig
   .canvas-controls button, .tabs button, .scenario select { min-height: 44px; }
   .canvas-controls button { min-width: 44px; }
 }
+@media (max-width: 420px) {
+  .topology-modes .draft-button { padding-inline: 5px; font-size: 12px; }
+}

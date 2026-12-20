@@ -236,7 +236,7 @@ EOF
 mkdir "$work/fail-set"
 cat > "$work/fail-set/awg" <<EOF
 #!/bin/bash
-[[ "\$1" != set ]] || exit 1
+[[ "\$1" != set && "\$1" != addconf ]] || exit 1
 exec "$(command -v awg)" "\$@"
 EOF
 chmod 700 "$work/fail-set/awg"
@@ -287,6 +287,40 @@ grep -Eq '^Планшет +10[.]10[.]0[.]3, fd00:10::3 +[0-9]{4}-.* +[1-9][0-9.]
 grep -Eq '^laptop .*никогда +0 Б +0 Б' "$work/devices"
 grep -Fq '[вручную]' "$work/devices"
 if grep -Eq 'vpn://|[A-Za-z0-9+/]{43}=' "$work/devices"; then exit 1; fi
+apm devices adopt 10.10.0.2 "Main phone"
+apm devices rename "Main phone" phone
+if apm devices rename phone LAPTOP; then exit 1; fi
+apm devices pause Планшет
+blocked 20
+expect_exit 10 192.0.2.1
+# Paused peer stays out of the config that awg-quick passes to the kernel.
+at "$gateway" ip link add test-persist type amneziawg
+awg-quick strip "$work/awg-in.conf" | at "$gateway" awg setconf test-persist /dev/stdin
+[[ $(at "$gateway" awg show test-persist peers | wc -l) == 2 ]]
+at "$gateway" ip link del test-persist
+apm devices rename Планшет tablet
+apm devices --json > "$work/list.json"
+python3 - "$work/list.json" <<'PY'
+import json,sys
+data=json.load(open(sys.argv[1]))
+assert [d["name"] for d in data["devices"]] == ["phone","tablet","laptop"]
+assert data["devices"][1]["paused"] and data["devices"][1]["rx"] is None
+assert data["devices"][0]["handshake"] > 0
+PY
+apm create link spare > "$work/spare"
+grep -q '10.10.0.5/32' "$work/spare"
+apm devices pause spare
+apm revoke link spare
+# Reject an old browser action after the file changed.
+if echo '{"action":"revoke","target":"tablet","revision":"outdated"}' | apm devices --request > "$work/stale"; then exit 1; fi
+cp "$work/awg-in.conf" "$work/paused"
+if PATH="$work/fail-set:$PATH" apm devices resume tablet; then exit 1; fi
+cmp "$work/paused" "$work/awg-in.conf"
+apm devices resume tablet
+apm devices rename tablet Планшет
+at "$phone" awg set tablet peer "$(< "$work/ingress.pub")" remove
+awg-quick strip "$work/tablet.conf" | at "$phone" awg setconf tablet /dev/stdin
+expect_exit 20 198.51.100.1
 cp "$work/awg-in.conf" "$work/before"
 if PATH="$work/fail-set:$PATH" apm revoke link Планшет 2> "$work/error"; then exit 1; fi
 grep -q 'Ошибка awg set' "$work/error"

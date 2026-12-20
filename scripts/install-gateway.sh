@@ -3,7 +3,7 @@ set -euo pipefail
 shopt -s nullglob
 
 script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
-packages=(bash ca-certificates coreutils curl dkms gcc iproute2 kmod libc-bin make nftables python3 sudo util-linux
+packages=(bash ca-certificates coreutils curl dkms gcc iproute2 kmod libc-bin make nftables python3 python3-qrcode sudo util-linux
     amneziawg-dkms amneziawg-tools)
 ppa_fingerprint=75C9DD72C799870E310542E24166F2C257290828
 scratch=''

@@ -1,7 +1,9 @@
 """Manage AmneziaWG client profiles on the gateway."""
 import base64
+from dataclasses import dataclass
 from datetime import datetime, timezone
 import fcntl
+import hashlib
 import ipaddress
 import json
 import os
@@ -107,12 +109,13 @@ def replace_config(path, data):
             Path(tmp.name).unlink(missing_ok=True)
 
 
-def update_peer(path, original, updated, iface, key, *args, secret=None):
+def update_peer(path, original, updated, *args, secret=None):
     if path.read_bytes() != original:
         raise RuntimeError("Входящий конфиг изменился во время операции.")
     replace_config(path, updated)
     try:
-        run("awg", "set", iface, "peer", key, *args, secret=secret)
+        if args:
+            run("awg", *args, secret=secret)
     except RuntimeError:
         replace_config(path, original)
         raise
@@ -126,83 +129,155 @@ def traffic(value):
         size /= 1024
 
 
-def show_devices(iface, peers, names):
-    if not peers:
+def device_list(iface, peers, revision):
+    stamps = dict(line.split() for line in run("awg", "show", iface, "latest-handshakes").splitlines())
+    totals = {key: (int(rx), int(tx)) for key, rx, tx in
+              (line.split() for line in run("awg", "show", iface, "transfer").splitlines())}
+    devices = []
+    for key, peer in peers.items():
+        ips = sorted(peer.ips, key=lambda a: (a.version, int(a.ip)))
+        rx, tx = (None, None) if peer.paused else totals[key]
+        devices.append(dict(name=peer.name, paused=peer.paused, rx=rx, tx=tx,
+                            handshake=None if peer.paused else int(stamps[key]),
+                            addresses=[str(a.ip) if a.network.num_addresses == 1 else str(a) for a in ips]))
+    return dict(interface=iface, revision=revision, devices=devices)
+
+
+def show_devices(result):
+    if not result["devices"]:
         print("Устройств нет.")
         return
-    stamps = dict(line.split() for line in run("awg", "show", iface, "latest-handshakes").splitlines())
-    totals = {key: (rx, tx) for key, rx, tx in
-              (line.split() for line in run("awg", "show", iface, "transfer").splitlines())}
     rows = [("Устройство", "Адреса", "Handshake (UTC)", "RX шлюза", "TX шлюза")]
-    for key, ips in peers.items():
-        stamp = int(stamps[key])
+    for item in result["devices"]:
+        stamp = item["handshake"]
         seen = datetime.fromtimestamp(stamp, timezone.utc).strftime("%Y-%m-%d %H:%M:%S") if stamp else "никогда"
-        rx, tx = totals[key]
-        addresses_text = ", ".join(str(a.ip) if a.network.num_addresses == 1 else str(a)
-                                   for a in sorted(ips, key=lambda a: (a.version, int(a.ip))))
-        rows.append((names.get(key, "[вручную]"), addresses_text or "—", seen, traffic(rx), traffic(tx)))
+        values = ("пауза", "—", "—") if item["paused"] else (seen, traffic(item["rx"]), traffic(item["tx"]))
+        rows.append((item["name"] or "[вручную]", ", ".join(item["addresses"]) or "—", *values))
     widths = [max(map(len, column)) for column in zip(*rows)]
     for row in rows:
         print("  ".join(value.ljust(width) for value, width in zip(row, widths)).rstrip())
 
 
-def manage(action, name, iface, path, wan, host):
-    original = path.read_bytes()
-    text = original.decode()
-    blocks = re.split(r"(?im)(?=^[ \t]*\[Peer\][ \t]*(?:#.*)?\r?$)", text)
-    interface = fields(blocks[0])
-    if action != "devices" and interface.get("saveconfig", "false").lower() != "false":
-        raise RuntimeError("Отключите SaveConfig для сохранения имён устройств.")
+PAUSED = "# APM paused "
+NAME = re.compile(r"[\w .()+-]{1,48}")
+
+
+@dataclass
+class Peer:
+    index: int
+    name: str
+    ips: set
+    paused: bool
+    block: str
+
+
+def read_peers(blocks, iface):
     peers = {}
-    names = {}
-    for block in blocks[1:]:
+    for index, raw in enumerate(blocks[1:], 1):
+        paused = raw.startswith(PAUSED)
+        block = "".join(line.removeprefix(PAUSED) for line in raw.splitlines(keepends=True)) if paused else raw
         data = fields(block)
         key = data.get("publickey")
         if not key or key in peers:
             raise RuntimeError("Проверьте секции Peer во входящем конфиге.")
         lines = block.splitlines()
+        name = ""
         if len(lines) > 1 and lines[1].startswith(MARKER):
-            label = lines[1][len(MARKER):].strip()
-            if not re.fullmatch(r"[\w .()+-]{1,48}", label):
+            name = lines[1][len(MARKER):].strip()
+            if not NAME.fullmatch(name):
                 raise RuntimeError("Некорректное имя устройства в конфиге.")
-            names[key] = label
-        peers[key] = set(addresses(data.get("allowedips", "")))
+        if any(line.lstrip().startswith("[") for line in lines[1:]):
+            raise RuntimeError("Обнаружена дополнительная секция внутри профиля.")
+        if paused and not name:
+            raise RuntimeError("У приостановленного профиля отсутствует имя.")
+        peers[key] = Peer(index, name, set(addresses(data.get("allowedips", ""))), paused, block)
     active = {}
     for line in run("awg", "show", iface, "allowed-ips").splitlines():
         key, raw = line.split(maxsplit=1)
         active[key] = set(addresses(",".join(raw.replace(",", " ").split()) if raw != "(none)" else ""))
-    if peers != active:
+    if {k: p.ips for k, p in peers.items() if not p.paused} != active:
         raise RuntimeError("Пиры в файле и на интерфейсе различаются. Сверьте входящий конфиг.")
-    if action == "devices":
-        show_devices(iface, peers, names)
-        return
+    return peers
+
+
+def change_peer(action, target, name, peers, blocks, iface, path, original):
+    if action == "adopt":
+        try:
+            ip = ipaddress.ip_address(target)
+        except ValueError:
+            raise RuntimeError("Укажите IP устройства внутри туннеля без маски.")
+        matches = [(k, p) for k, p in peers.items() if not p.name and any(
+            a.ip == ip and a.network.num_addresses == 1 for a in p.ips)]
+    else:
+        matches = [(k, p) for k, p in peers.items() if p.name and p.name.casefold() == target.casefold()]
+    if len(matches) != 1:
+        raise RuntimeError("Устройство не найдено или указано неоднозначно. Обновите список.")
+    key, peer = matches[0]
+    lines = peer.block.splitlines(keepends=True)
+    command = ()
+    secret = None
+    if action in ("adopt", "rename"):
+        if any(p is not peer and p.name.casefold() == name.casefold() for p in peers.values()):
+            raise RuntimeError("Такое имя устройства уже используется.")
+        marker = MARKER + name + "\n"
+        if action == "adopt":
+            lines.insert(1, marker)
+        else:
+            lines[1] = marker
+    elif action == "revoke":
+        lines = [line for line in lines[2:] if line.lstrip().startswith("#")]
+        if not peer.paused:
+            command = ("set", iface, "peer", key, "remove")
+        peer.paused = False
+    elif action == "pause":
+        if peer.paused:
+            raise RuntimeError("Доступ уже приостановлен.")
+        command = ("set", iface, "peer", key, "remove")
+        peer.paused = True
+    elif action == "resume":
+        if not peer.paused:
+            raise RuntimeError("Доступ уже разрешён.")
+        if any(a.network == b.network for p in peers.values() if p is not peer for a in p.ips for b in peer.ips):
+            raise RuntimeError("Адрес устройства уже занят.")
+        command = ("addconf", iface, "/dev/stdin")
+        secret = peer.block
+        peer.paused = False
+    else:
+        raise RuntimeError("Неизвестная операция.")
+    blocks[peer.index] = "".join(PAUSED + line for line in lines) if peer.paused else "".join(lines)
+    update_peer(path, original, "".join(blocks).encode(), *command, secret=secret)
+    messages = {"adopt": "Устройство добавлено", "rename": "Устройство переименовано",
+                "revoke": "Доступ отозван", "pause": "Доступ приостановлен", "resume": "Доступ возобновлён"}
+    return {"message": f"{messages[action]} · {name or peer.name}"}
+
+
+def manage(action, target, name, iface, path, wan, host, revision, api):
+    original = path.read_bytes()
+    current = hashlib.sha256(original).hexdigest()
+    if api and action != "list" and revision != current:
+        raise RuntimeError("Список устройств изменился. Обновите его и повторите действие.")
+    blocks = re.split(r"(?im)(?=^(?:# APM paused )?[ \t]*\[Peer\][ \t]*(?:#.*)?\r?$)", original.decode())
+    interface = fields(blocks[0])
+    peers = read_peers(blocks, iface)
+    if action == "list":
+        return device_list(iface, peers, current)
+    if interface.get("saveconfig", "false").lower() != "false":
+        raise RuntimeError("Отключите SaveConfig для сохранения имён устройств.")
     server = run("awg", "show", iface, "public-key")
     if not interface.get("privatekey") or run("awg", "pubkey", secret=interface["privatekey"] + "\n") != server:
         raise RuntimeError("Ключ входящего интерфейса не совпадает с файлом.")
-    matches = [key for key, label in names.items() if label.casefold() == name.casefold()]
-    if action == "revoke":
-        if len(matches) != 1:
-            raise RuntimeError("Нужно ровно одно устройство APM с таким именем.")
-        key = matches[0]
-        index = list(peers).index(key) + 1
-        # Keep comments belonging to the next peer, including manual annotations.
-        lines = blocks[index].splitlines(keepends=True)
-        blocks[index] = "".join(line for line in lines[2:] if line.lstrip().startswith("#"))
-        update_peer(path, original, "".join(blocks).encode(), iface, key, "remove")
-        print(f"Доступ отозван для устройства «{names[key]}».")
-        return
     if action != "create":
-        raise RuntimeError("Неизвестная команда.")
-    if matches:
+        return change_peer(action, target, name, peers, blocks, iface, path, original)
+    if any(p.name.casefold() == name.casefold() for p in peers.values()):
         raise RuntimeError("Такое имя устройства уже используется.")
-    issue(name, iface, path, host, wan, interface, peers, original, server)
+    return issue(name, iface, path, host, wan, interface, peers, original, server, api)
 
 
-def issue(name, iface, path, host, wan, interface, peers, original, server):
+def issue(name, iface, path, host, wan, interface, peers, original, server, api):
     try:
         import qrcode
     except ImportError:
-        sys.exit("Для QR-кода установите python3-qrcode на VPS1.")
+        raise RuntimeError("Для QR-кода установите python3-qrcode на VPS1.")
     host = host or public_host(wan)
     if re.fullmatch(r"[0-9.]+", host):
         try:
@@ -220,7 +295,7 @@ def issue(name, iface, path, host, wan, interface, peers, original, server):
     port = run("awg", "show", iface, "listen-port")
     if port == "0" or interface.get("listenport") != port:
         raise RuntimeError("Порт входящего интерфейса не совпадает с файлом.")
-    subnet, ips = allocate(local, [ip for group in peers.values() for ip in group], live)
+    subnet, ips = allocate(local, [ip for group in peers.values() for ip in group.ips], live)
     private = run("awg", "genkey")
     key = run("awg", "pubkey", secret=private + "\n")
     psk = run("awg", "genpsk")
@@ -233,8 +308,10 @@ def issue(name, iface, path, host, wan, interface, peers, original, server):
         raise RuntimeError("Профиль слишком большой для QR-кода.")
     block = (f"\n[Peer]\n{MARKER}{name}\nPublicKey = {key}\nPresharedKey = {psk}\n"
              f"AllowedIPs = {', '.join(ips)}\n")
-    update_peer(path, original, original + block.encode(), iface, key,
+    update_peer(path, original, original + block.encode(), "set", iface, "peer", key,
                 "preshared-key", "/dev/stdin", "allowed-ips", ",".join(ips), secret=psk + "\n")
+    if api:
+        return {"link": link, "qr": ["".join("1" if cell else "0" for cell in row) for row in qr.get_matrix()]}
     print(f"{name} · {', '.join(ips)}")
     print("Сохраните ссылку. Она и QR-код содержат приватный ключ устройства.")
     print(link)
@@ -244,9 +321,32 @@ def issue(name, iface, path, host, wan, interface, peers, original, server):
     qr.print_ascii(tty=sys.stdout.isatty(), invert=True)
 
 
-def main(action, name, iface, wan, filename, host):
-    name = name.strip()
-    if action != "devices" and not re.fullmatch(r"[\w .()+-]{1,48}", name):
+def main(iface, wan, filename, host, command, *args):
+    api = command == "devices" and args in (("--json",), ("--request",))
+    name = target = revision = ""
+    if command in ("create", "revoke"):
+        action = command
+        if command == "create":
+            name = args[1]
+        else:
+            target = args[1]
+    elif args == ("--request",):
+        data = json.load(sys.stdin)
+        if not isinstance(data, dict) or not all(isinstance(data.get(k, ""), str)
+                                                 for k in ("name", "target", "revision", "action")):
+            raise RuntimeError("Некорректный запрос управления устройством.")
+        action = data["action"]
+        name, target, revision = data.get("name", ""), data.get("target", ""), data["revision"]
+    elif not args or args == ("--json",):
+        action = "list"
+    elif len(args) == 3 and args[0] in ("adopt", "rename"):
+        action, target, name = args
+    elif len(args) == 2 and args[0] in ("pause", "resume"):
+        action, target = args
+    else:
+        raise RuntimeError("Использование: apm devices [--json | adopt <IP> <имя> | rename <имя> <новое имя> | pause|resume <имя>]")
+    name, target = name.strip(), target.strip()
+    if action in ("create", "rename", "adopt") and not NAME.fullmatch(name):
         raise RuntimeError("Укажите имя до 48 символов из букв, цифр, пробелов и знаков ._()+-")
     path = Path(filename)
     if not path.is_absolute() or path.name != iface + ".conf" or path.resolve() != path:
@@ -257,15 +357,25 @@ def main(action, name, iface, wan, filename, host):
         if (path.parent.stat().st_uid != os.getuid() or path.parent.stat().st_mode & 0o022
                 or not path.is_file() or path.stat().st_uid != os.getuid() or path.stat().st_mode & 0o077):
             raise RuntimeError(f"Проверьте владельца и права {path} (600) и его каталога.")
-        manage(action, name, iface, path, wan, host)
+        result = manage(action, target, name, iface, path, wan, host, revision, api)
     finally:
         os.close(directory)
+    if api:
+        print(json.dumps(result))
+    elif action == "list":
+        show_devices(result)
+    elif result:
+        print(result["message"])
 
 
 if __name__ == "__main__":
     try:
         main(*sys.argv[1:])
-    except (RuntimeError, OSError) as exc:
+    except RuntimeError as exc:
+        if sys.argv[5:] in (["devices", "--request"], ["devices", "--json"]):
+            print(json.dumps({"message": str(exc)}))
+        sys.exit(str(exc))
+    except OSError as exc:
         sys.exit(str(exc))
     except (ValueError, KeyError):
         sys.exit("Проверьте формат конфига и адреса входящего интерфейса.")

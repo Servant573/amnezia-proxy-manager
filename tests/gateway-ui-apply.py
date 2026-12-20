@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
 """Exercise confirmed changes without restarting a real gateway."""
+import base64
+from http.client import HTTPConnection
+import json
 from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
@@ -10,10 +13,70 @@ from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ui"))
 import gateway_apply as apply
+import serve
 
 
 OLD = b"GATEWAY_ON=on\nGATEWAY_DEFAULT_ACTION=block\n"
 NEW = b"GATEWAY_ON=on\nGATEWAY_DEFAULT_ACTION=direct\n"
+
+
+class DevicePanel(unittest.TestCase):
+    def test_preview_keeps_only_missing_settings_for_same_ingress(self):
+        old = (b"GATEWAY_INGRESS_IF=awg-in\nGATEWAY_INGRESS_CONFIG=/etc/apm/awg-in.conf\n"
+               b"GATEWAY_INGRESS_HOST=vpn.example.org\nVPN_LINK=secret\n")
+        draft = b'GATEWAY_INGRESS_IF="awg-in"\nGATEWAY_INGRESS_HOST=other.example.org\n'
+        self.assertEqual(serve.ingress_defaults(old, draft), b"\nGATEWAY_INGRESS_CONFIG=/etc/apm/awg-in.conf\n")
+        self.assertFalse(serve.ingress_defaults(old, b"GATEWAY_INGRESS_IF=other"))
+
+    def start_panel(self, authenticated=True):
+        temp = TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        root = Path(temp.name)
+        (root / "dist/assets").mkdir(parents=True)
+        (root / "dist/index.html").touch()
+        apply.atomic_write(root / "config", OLD)
+        token = b"x" * 32
+        apply.atomic_write(root / "token", token)
+        args = ["--config", str(root / "config"), "--port", "0"]
+        if authenticated:
+            args.extend(["--apply-token-file", str(root / "token")])
+        with patch.object(serve, "UI_ROOT", root):
+            server = serve.build_server(args)
+        self.addCleanup(server.server_close)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+        self.port = server.server_port
+        self.headers = {"Content-Type": "application/json", "Origin": f"http://127.0.0.1:{self.port}",
+                        "Authorization": "Basic " + base64.b64encode(b"apm:" + token).decode()}
+        return apply.GatewayApply(root / "config")
+
+    def request(self, method, headers, payload=None):
+        client = HTTPConnection("127.0.0.1", self.port, timeout=5)
+        self.addCleanup(client.close)
+        client.request(method, "/api/devices", json.dumps(payload) if payload else None, headers)
+        return client.getresponse()
+
+    def test_no_device_access_without_panel_password(self):
+        self.start_panel(False)
+        self.assertEqual(json.load(self.request("GET", {})), {"enabled": False})
+        self.assertEqual(self.request("POST", self.headers, {"action": "create"}).status, 404)
+
+    def test_authorization_and_trial_lock(self):
+        gateway = self.start_panel()
+        payload = {"action": "pause", "target": "phone", "revision": "old"}
+        with patch.object(serve.subprocess, "run") as run:
+            self.assertEqual(self.request("GET", {}).status, 401)
+            self.assertEqual(self.request("POST", dict(self.headers, Origin="http://example.org"), payload).status, 403)
+            gateway.save({}, phase="awaiting")
+            self.assertEqual(self.request("POST", self.headers, payload).status, 409)
+            run.assert_not_called()
+            gateway.save({}, phase="kept")
+            run.return_value = Mock(returncode=0, stdout=b'{"message":"ok"}')
+            response = self.request("POST", self.headers, payload)
+            self.assertEqual(response.status, 200)
+            self.assertEqual(response.getheader("Cache-Control"), "no-store")
+            self.assertEqual(json.loads(run.call_args.kwargs["input"]), payload)
+            self.assertEqual(run.call_args.args[0][-2:], ["devices", "--request"])
 
 
 class TestGateway(apply.GatewayApply):

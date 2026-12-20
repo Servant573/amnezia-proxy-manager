@@ -11,11 +11,29 @@ import secrets
 import subprocess
 from tempfile import NamedTemporaryFile
 
-from gateway_apply import APM, UI_ROOT, ApplyError, GatewayApply, config_hash, private_read
+from gateway_apply import APM, PENDING, UI_ROOT, ApplyError, GatewayApply, config_hash, private_read
 
 
 LOOPBACK = "127.0.0.1"
 MAX_CONFIG_REQUEST = 256 * 1024
+
+
+def ingress_defaults(previous, candidate):
+    """Keep local device settings when the draft targets the same ingress."""
+    def settings(data):
+        result = {}
+        for line in data.splitlines():
+            key, sep, value = line.partition(b"=")
+            if sep and key.strip() in (b"GATEWAY_INGRESS_IF", b"GATEWAY_INGRESS_CONFIG", b"GATEWAY_INGRESS_HOST"):
+                result[key.strip()] = value.strip()
+        return result
+
+    old, new = settings(previous), settings(candidate)
+    iface = b"GATEWAY_INGRESS_IF"
+    if iface not in old or old[iface].strip(b"'\"") != new.get(iface, b"").strip(b"'\""):
+        return b""
+    missing = [k + b"=" + v for k, v in old.items() if k != iface and k not in new]
+    return b"\n" + b"\n".join(missing) + b"\n" if missing else b""
 
 
 def validate_preview(config):
@@ -33,12 +51,12 @@ def validate_preview(config):
     return {"valid": False, "message": errors[-1] if errors else "APM отклонил конфиг."}
 
 
-def main():
+def build_server(args=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", type=Path, help="конфиг APM")
     parser.add_argument("--port", type=int, default=4174)
-    parser.add_argument("--apply-token-file", type=Path, help="приватный файл с паролем панели для применения конфигов")
-    options = parser.parse_args()
+    parser.add_argument("--apply-token-file", type=Path, help="пароль панели для применения конфигов и управления устройствами")
+    options = parser.parse_args(args)
     dist = UI_ROOT / "dist"
     index = dist / "index.html"
     if not index.is_file() or not (dist / "assets").is_dir():
@@ -46,6 +64,7 @@ def main():
     command = [str(APM)]
     if options.config:
         command.extend(["--config", str(options.config.resolve())])
+    devices = [*command, "devices"]
     command.extend(["gateway", "snapshot"])
     apply = None
     credentials = b""
@@ -94,6 +113,24 @@ def main():
             self.end_headers()
             return False
 
+        def device_request(self, payload=None):
+            if apply is None:
+                self.respond_json(200, {"enabled": False})
+                return
+            try:
+                with apply.lock():
+                    if apply.state()["phase"] in PENDING | {"rollback_failed"}:
+                        raise ApplyError("Дождитесь окончания пробного применения конфигурации.")
+                    result = subprocess.run(
+                        [*devices, "--json" if payload is None else "--request"],
+                        input=json.dumps(payload).encode(), capture_output=True, timeout=30)
+                response = json.loads(result.stdout)
+                self.respond_json(409 if result.returncode else 200, response)
+            except ApplyError as error:
+                self.respond_json(409, {"message": str(error)})
+            except (OSError, ValueError, subprocess.SubprocessError):
+                self.respond_json(503, {"message": "Проверьте конфиг шлюза и права панели командой apm devices."})
+
         def do_POST(self):
             if not self.local_host() or self.headers.get("Origin") != "http://" + self.headers["Host"]:
                 self.send_error(403)
@@ -101,7 +138,7 @@ def main():
             if not self.authorized():
                 return
             if self.path != "/api/config/validate" and (
-                    apply is None or self.path not in {"/api/config/apply", "/api/config/decision"}):
+                    apply is None or self.path not in {"/api/config/apply", "/api/config/decision", "/api/devices"}):
                 self.send_error(404)
                 return
             if self.headers.get_content_type() != "application/json":
@@ -126,6 +163,14 @@ def main():
                 return
             if not isinstance(payload, dict):
                 self.send_error(400)
+                return
+            if self.path == "/api/devices":
+                if (payload.get("action") not in ("create", "adopt", "rename", "pause", "resume", "revoke")
+                        or not isinstance(payload.get("revision"), str)
+                        or not all(isinstance(payload.get(k, ""), str) for k in ("name", "target"))):
+                    self.send_error(400)
+                    return
+                self.device_request(payload)
                 return
             if self.path == "/api/config/decision":
                 decision, trial = payload.get("decision"), payload.get("id")
@@ -158,10 +203,12 @@ def main():
                     self.respond_json(202, apply.enqueue(data, revision))
                     return
                 # Bind the successful validation to both the draft and the active revision.
-                revision = config_hash(private_read(apply.config)) if apply else None
-                result = validate_preview(data)
-                if revision and result["valid"]:
-                    result["ticket"] = ticket_for(data, revision)
+                previous = private_read(apply.config) if apply else b""
+                extra = ingress_defaults(previous, data)
+                result = validate_preview(data + extra)
+                if apply and result["valid"]:
+                    result["ingressDefaults"] = extra.decode()
+                    result["ticket"] = ticket_for(data + extra, config_hash(previous))
             except ApplyError as error:
                 self.respond_json(409, {"message": str(error)})
                 return
@@ -182,6 +229,9 @@ def main():
                     self.respond_json(200, apply.public_state() if apply else {"enabled": False})
                 except (ApplyError, OSError, ValueError):
                     self.send_error(503)
+                return
+            if self.path == "/api/devices":
+                self.device_request()
                 return
             if self.path == "/api/gateway":
                 try:
@@ -207,7 +257,11 @@ def main():
             content_type = mimetypes.guess_type(path)[0] or "application/octet-stream"
             self.respond(200, content_type, path.read_bytes())
 
-    with ThreadingHTTPServer((LOOPBACK, options.port), Handler) as server:
+    return ThreadingHTTPServer((LOOPBACK, options.port), Handler)
+
+
+def main():
+    with build_server() as server:
         print(f"APM UI: http://{LOOPBACK}:{server.server_port}/", flush=True)
         try:
             server.serve_forever()

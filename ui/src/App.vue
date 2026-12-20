@@ -3,6 +3,7 @@ import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { Activity, ChevronDown, Clock3, Focus, Minus, Network, Plus } from '@lucide/vue'
 import { MarkerType, setupVueFlow, VueFlow } from '@xyflow/vue'
 import type { Edge, Node } from '@xyflow/vue'
+import DevicesPanel from './DevicesPanel.vue'
 import DraftTopology from './DraftTopology.vue'
 import TopologyNode from './TopologyNode.vue'
 import { topology } from './demo'
@@ -13,7 +14,7 @@ import type { Snapshot } from './live'
 type FlowNode = Node<GatewayNode, 'gateway-node'>
 
 const demoMode = import.meta.env.DEV || new URLSearchParams(location.search).has('demo')
-const mode = ref<'live' | 'draft'>('live')
+const mode = ref<'live' | 'draft' | 'devices'>('live')
 const scenario = ref<Scenario>('intermittent')
 const snapshot = ref<Snapshot | null>(null)
 const unavailable = ref(false)
@@ -131,8 +132,9 @@ onUnmounted(() => {
   <main>
     <div class="page-heading">
       <div>
-        <h1>Топология</h1>
-        <p>{{ mode === 'live' ? 'Устройство → VPS 1 → VPS 2' : 'План узлов и связей хранится в браузере.' }}</p>
+        <h1>{{ mode === 'devices' ? 'Устройства' : 'Топология' }}</h1>
+        <p v-if="mode === 'devices'">Клиентские профили AmneziaWG на первом VPS</p>
+        <p v-else>{{ mode === 'live' ? 'Устройство → VPS 1 → VPS 2' : 'План узлов и связей хранится в браузере.' }}</p>
       </div>
       <div class="page-actions">
         <label v-if="demoMode && mode === 'live'" class="scenario">
@@ -148,11 +150,13 @@ onUnmounted(() => {
         <div class="topology-modes" role="group" aria-label="Режим топологии">
           <button type="button" class="draft-button" :aria-pressed="mode === 'live'" @click="mode = 'live'">Наблюдение</button>
           <button type="button" class="draft-button" :aria-pressed="mode === 'draft'" @click="mode = 'draft'">Черновик</button>
+          <button type="button" class="draft-button" :aria-pressed="mode === 'devices'" @click="mode = 'devices'">Устройства</button>
         </div>
       </div>
     </div>
 
     <DraftTopology v-if="mode === 'draft'" />
+    <DevicesPanel v-else-if="mode === 'devices'" :demo="demoMode" />
     <div v-else class="workspace">
       <section class="canvas" aria-label="Схема маршрутов">
         <div class="canvas-heading">
