@@ -210,6 +210,35 @@ class QualityTests(unittest.TestCase):
                 self.assertEqual(measure.call_count, int(ready))
 
 
+class RouteChanges(unittest.TestCase):
+    def test_partial_coverage_and_priorities(self):
+        old = diagnostics.rules({"destinations": [{"prefix": {"addr": "192.0.2.0", "len": 24}}]},
+                                "direct", "block")
+        new = diagnostics.rules({"destinations": ["192.0.2.0/24", "192.0.2.7"],
+                                 "blocked": ["192.0.2.1"], "force_tunnel": ["192.0.2.0/31"],
+                                 "isp_1": ["192.0.2.0/30"]}, "direct", "block")
+        self.assertEqual(diagnostics.route_changes(old, new), [
+            dict(destination="192.0.2.0", before=("DIRECT", "DIRECT"), after=("VPN", "VPN"), blocked=False),
+            dict(destination="192.0.2.1", before=("DIRECT", "DIRECT"), after=("BLOCK", "BLOCK"), blocked=True),
+            dict(destination="192.0.2.2/31", before=("DIRECT", "DIRECT"), after=("ISP #1", "BLOCK"), blocked=True),
+        ])
+
+    def test_defaults_include_ipv4_edges_and_preserve_link_local_and_exceptions(self):
+        old = diagnostics.rules({"destinations": [{"range": ["192.0.2.1", "192.0.2.2"]}]}, "tunnel", "block")
+        new = diagnostics.rules({"destinations": ["192.0.2.1", "192.0.2.2"]}, "tunnel", "direct")
+        rows = diagnostics.route_changes(old, new)
+        self.assertEqual([row["destination"] for row in rows], [
+            "0.0.0.0–169.253.255.255", "169.255.0.0–192.0.2.0", "192.0.2.3–255.255.255.255"])
+        self.assertFalse(any(row["blocked"] for row in rows))
+
+    def test_changing_isp_does_not_count_existing_udp_block(self):
+        def policy(number):
+            return diagnostics.rules({"destinations": [], "isp_" + number: ["203.0.113.1"]}, "block", "direct")
+        self.assertEqual(diagnostics.route_changes(policy("1"), policy("2")), [
+            dict(destination="203.0.113.1", before=("ISP #1", "BLOCK"), after=("ISP #2", "BLOCK"), blocked=False)])
+
+
+
 class DevicePanel(unittest.TestCase):
     def test_preview_keeps_only_missing_settings_for_same_ingress(self):
         old = (b"GATEWAY_INGRESS_IF=awg-in\nGATEWAY_INGRESS_CONFIG=/etc/apm/awg-in.conf\n"
@@ -245,6 +274,44 @@ class DevicePanel(unittest.TestCase):
         self.addCleanup(client.close)
         client.request(method, path, json.dumps(payload) if payload else None, headers)
         return client.getresponse()
+
+    def test_route_preview_is_bound_to_trial_and_session(self):
+        self.start_panel()
+        candidate = {"config": NEW.decode()}
+        with patch.object(serve, "validate_preview", side_effect=lambda data: {"valid": True}), \
+                patch.object(serve, "route_preview") as compare, \
+                patch.object(apply.GatewayApply, "enqueue", return_value={"phase": "queued"}) as enqueue:
+            compare.return_value = {"rows": [], "policyId": "first"}
+            result = json.load(self.request("POST", self.headers, candidate, "/api/config/validate"))
+            self.assertEqual(result["routes"], compare.return_value)
+            candidate["ticket"] = result["ticket"]
+            compare.return_value = {"rows": [], "policyId": "second"}
+            self.assertEqual(self.request("POST", self.headers, candidate, "/api/config/apply").status, 409)
+            enqueue.assert_not_called()
+            compare.return_value = result["routes"]
+            self.assertEqual(self.request("POST", self.headers, candidate, "/api/config/apply").status, 202)
+            enqueue.assert_called_once()
+            compare.side_effect = apply.ApplyError("Нет активных правил")
+            result = json.load(self.request("POST", self.headers, candidate, "/api/config/validate"))
+            self.assertTrue(result["valid"])
+            self.assertIn("previewError", result)
+            self.assertNotIn("ticket", result)
+
+    def test_route_inspector_accepts_only_ipv4_and_keeps_panel_auth(self):
+        self.start_panel()
+        path = "/api/gateway/explain"
+        payload = {"address": "203.0.113.5"}
+        with patch.object(serve.subprocess, "run") as run:
+            self.assertEqual(self.request("POST", {"Origin": self.headers["Origin"]}, payload, path).status, 401)
+            for address in ("example.org", "203.0.113.0/24", "2001:db8::1", "--json", 42):
+                self.assertEqual(self.request("POST", self.headers, {"address": address}, path).status, 400)
+            run.assert_not_called()
+            run.return_value.stdout = b'{"tcp":"ISP #1","udp":"BLOCK"}'
+            response = self.request("POST", self.headers, payload, path)
+            self.assertEqual(json.load(response)["udp"], "BLOCK")
+            self.assertEqual(run.call_args.args[0][-4:], ["gateway", "explain", payload["address"], "--json"])
+            run.side_effect = serve.subprocess.CalledProcessError(2, "apm")
+            self.assertEqual(self.request("POST", self.headers, payload, path).status, 409)
 
     def test_probe_requires_auth_and_rejects_parallel_changes(self):
         gateway = self.start_panel()

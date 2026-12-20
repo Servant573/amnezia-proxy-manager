@@ -314,3 +314,28 @@ h1 { margin: 0; font-size: clamp(29px, 4.5vw, 46px); line-height: 1.1; font-weig
 @media (max-width: 420px) {
   .topology-modes .draft-button { padding-inline: 5px; font-size: 12px; }
 }
+
+.canvas .edge-inspected .vue-flow__edge-path { stroke: #78ccff; stroke-width: 3; }
+.draft-form.route-inspector {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px;
+  margin-bottom: 14px; padding: 12px 16px; background: var(--surface);
+  border: 1px solid var(--border); border-radius: 10px;
+}
+.route-inspector strong { display: flex; align-items: center; gap: 8px; margin-right: 8px; }
+.draft-form.route-inspector input { width: 155px; }
+.draft-form.route-inspector select { width: 80px; }
+.route-inspector output { flex: 1 1 245px; color: var(--muted); font-size: 13px; }
+.route-inspector b { color: #78ccff; }
+.destination-list { padding: 9px; border: 1px solid var(--border); border-radius: 6px; min-width: 0; }
+.destination-list summary { cursor: pointer; color: var(--accent); overflow-wrap: anywhere; }
+.destination-list > :not(summary) { margin-top: 10px; }
+
+.route-changes { margin-top: 12px; padding: 12px; background: var(--surface); border: 1px solid var(--border); border-radius: 6px; }
+.route-changes h3, .route-changes p { margin: 0 0 8px; }
+.route-changes .draft-button { font-size: 13px; min-height: 32px; }
+.route-changes button[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); }
+.change-rows { max-height: 270px; overflow-y: auto; margin: 10px 0; }
+.change-row { padding: 7px 0; border-top: 1px solid var(--border); font-size: 13px; }
+.change-row strong { font-family: ui-monospace, monospace; overflow-wrap: anywhere; }
+.change-row span { display: inline-block; min-width: 108px; color: var(--muted); }
+.route-changes small { color: var(--muted); }

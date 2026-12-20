@@ -94,7 +94,7 @@ def public_host(wan):
     info = json.loads(run("ip", "-j", "-4", "addr", "show", "dev", wan))[0]
     hosts = [a["local"] for a in info["addr_info"] if ipaddress.ip_address(a["local"]).is_global]
     if len(hosts) != 1:
-        raise RuntimeError("Укажите GATEWAY_INGRESS_HOST в конфиге APM (IPv4 или домен VPS1).")
+        raise RuntimeError("Укажите GATEWAY_INGRESS_HOST в конфиге APM (IPv4 или домен шлюза).")
     return hosts[0]
 
 
@@ -277,7 +277,7 @@ def issue(name, iface, path, host, wan, interface, peers, original, server, api)
     try:
         import qrcode
     except ImportError:
-        raise RuntimeError("Для QR-кода установите python3-qrcode на VPS1.")
+        raise RuntimeError("Для QR-кода установите python3-qrcode на шлюзе.")
     host = host or public_host(wan)
     if re.fullmatch(r"[0-9.]+", host):
         try:

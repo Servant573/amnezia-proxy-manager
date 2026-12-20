@@ -2,6 +2,7 @@
 import argparse
 import base64
 import hmac
+import ipaddress
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import mimetypes
@@ -53,6 +54,18 @@ def validate_preview(config):
     return {"valid": False, "message": errors[-1] if errors else "APM отклонил конфиг."}
 
 
+def route_preview(config):
+    with NamedTemporaryFile(prefix="apm-routes-", suffix=".conf") as temporary:
+        temporary.write(config)
+        temporary.flush()
+        try:
+            result = subprocess.run([str(APM), "--config", temporary.name, "gateway", "diff"],
+                                    capture_output=True, check=True, timeout=12)
+            return json.loads(result.stdout)
+        except (ValueError, subprocess.SubprocessError) as error:
+            raise ApplyError("Сравнение недоступно. Проверьте активные правила шлюза и повторите проверку.") from error
+
+
 def build_server(args=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", type=Path, help="конфиг APM")
@@ -87,8 +100,9 @@ def build_server(args=None):
 
     monitor = Monitor(command, apply, options.monitor)
 
-    def ticket_for(data, revision):
-        return hmac.digest(signing_key, (revision + config_hash(data)).encode(), "sha256").hex()
+    def ticket_for(data, revision, preview):
+        fingerprint = config_hash(json.dumps(preview, sort_keys=True).encode())
+        return hmac.digest(signing_key, (revision + config_hash(data) + fingerprint).encode(), "sha256").hex()
 
     class Handler(BaseHTTPRequestHandler):
         def respond(self, status, content_type, body):
@@ -141,7 +155,7 @@ def build_server(args=None):
                 return
             if not self.authorized():
                 return
-            if self.path != "/api/config/validate" and (
+            if self.path not in {"/api/config/validate", "/api/gateway/explain"} and (
                     apply is None or self.path not in {"/api/config/apply", "/api/config/decision", "/api/devices", "/api/diagnostics"}):
                 self.send_error(404)
                 return
@@ -167,6 +181,23 @@ def build_server(args=None):
                 return
             if not isinstance(payload, dict):
                 self.send_error(400)
+                return
+            if self.path == "/api/gateway/explain":
+                address = payload.get("address")
+                if not isinstance(address, str) or set(payload) != {"address"}:
+                    self.send_error(400)
+                    return
+                try:
+                    ipaddress.IPv4Address(address)
+                except ValueError:
+                    self.respond_json(400, {"message": "Введите один IPv4-адрес."})
+                    return
+                try:
+                    result = subprocess.run([*command, "gateway", "explain", address, "--json"],
+                                            check=True, capture_output=True, timeout=10)
+                    self.respond_json(200, json.loads(result.stdout))
+                except (OSError, ValueError, subprocess.SubprocessError):
+                    self.respond_json(409, {"message": "Не удалось подтвердить действующие правила шлюза."})
                 return
             if self.path == "/api/diagnostics":
                 try:
@@ -216,7 +247,8 @@ def build_server(args=None):
                 if self.path == "/api/config/apply":
                     revision = config_hash(private_read(apply.config))
                     ticket = payload.get("ticket")
-                    if not isinstance(ticket, str) or not hmac.compare_digest(ticket.encode(), ticket_for(data, revision).encode()):
+                    if not isinstance(ticket, str) or not hmac.compare_digest(
+                            ticket.encode(), ticket_for(data, revision, route_preview(data)).encode()):
                         raise ApplyError("Повторите проверку черновика перед применением.")
                     self.respond_json(202, apply.enqueue(data, revision))
                     return
@@ -226,7 +258,13 @@ def build_server(args=None):
                 result = validate_preview(data + extra)
                 if apply and result["valid"]:
                     result["ingressDefaults"] = extra.decode()
-                    result["ticket"] = ticket_for(data + extra, config_hash(previous))
+                    try:
+                        preview = route_preview(data + extra)
+                    except ApplyError as error:
+                        result["previewError"] = str(error)
+                    else:
+                        result["routes"] = preview
+                        result["ticket"] = ticket_for(data + extra, config_hash(previous), preview)
             except ApplyError as error:
                 self.respond_json(409, {"message": str(error)})
                 return

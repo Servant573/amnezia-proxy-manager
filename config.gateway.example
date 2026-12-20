@@ -1,4 +1,4 @@
-# Первый VPS. Телефон подключается к входящему интерфейсу AmneziaWG.
+# Шлюз. Устройство подключается к входящему интерфейсу AmneziaWG.
 GATEWAY_ON=on
 GATEWAY_INGRESS_IF=awg-in
 GATEWAY_WAN_IF=eth0
@@ -12,13 +12,16 @@ PROXY_ON=off
 GATEWAY_CIDRS=203.0.113.0/24
 GATEWAY_MATCH_ACTION=direct
 GATEWAY_DEFAULT_ACTION=tunnel
+# Блокировка этих адресов имеет приоритет над VPN и ISP.
+# GATEWAY_BLOCK_CIDRS=192.0.2.0/24
+# GATEWAY_BLOCK_CIDR_URLS=https://example.org/block.txt
 GATEWAY_FORCE_TUNNEL_CIDRS=
 # Необязательно. Разные ISP для разных IPv4/CIDR, только TCP. Одна строка JSON.
 # GATEWAY_ISP_ROUTES=[{"name":"ISP Berlin","protocol":"SOCKS5","host":"proxy1.example.org","port":1080,"cidrs":"203.0.113.10,203.0.113.20"},{"protocol":"HTTP","host":"proxy2.example.org","port":3128,"cidrs":"198.51.100.0/24"}]
 # GATEWAY_CIDR_URLS=https://example.org/direct.txt
 # GATEWAY_FORCE_TUNNEL_CIDR_URLS=https://example.org/force-tunnel.txt
 
-# Отдельный профиль AmneziaWG для подключения APM ко второму VPS.
+# Отдельный профиль AmneziaWG для подключения APM к VPN-выходу.
 WG_INTERFACE=awg-out
 # GATEWAY_ZAPRET2_QUEUE=200
-VPN_LINK="vpn://replace-with-second-vps-guest-key"
+VPN_LINK="vpn://replace-with-vpn-exit-guest-key"

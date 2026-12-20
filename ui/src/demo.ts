@@ -30,7 +30,7 @@ export function topology(scenario: Scenario): GatewayNode[] {
       },
     },
     {
-      id: 'gateway', title: 'APM-шлюз', role: 'Политика', location: 'VPS 1 · awg-in',
+      id: 'gateway', title: 'APM-шлюз', role: 'Политика', location: 'awg-in',
       status: 'Правила активны', tone: 'ok',
       details: {
         checks: [['Транзит IPv4', 'Активен', 'ok'], ['Транзит IPv6', 'Блокируется']],
@@ -40,7 +40,7 @@ export function topology(scenario: Scenario): GatewayNode[] {
       },
     },
     {
-      id: 'direct', title: 'Прямой выход', role: 'DIRECT', location: 'VPS 1 · eth0',
+      id: 'direct', title: 'Прямой выход', role: 'DIRECT', location: 'eth0',
       status: 'Действие активно', tone: 'neutral',
       details: {
         checks: [['Замер', 'Нет данных']],
@@ -50,7 +50,7 @@ export function topology(scenario: Scenario): GatewayNode[] {
       },
     },
     {
-      id: 'vpn', title: 'Туннель VPN', role: 'VPN', location: 'VPS 1 → VPS 2',
+      id: 'vpn', title: 'VPN-выход', role: 'VPN', location: 'awg-out',
       zapret: { text: 'Вкл', tone: 'ok' },
       status: interrupted ? 'Были перебои' : 'Все пробы ответили', tone: interrupted ? 'warn' : 'ok',
       details: {
@@ -60,7 +60,7 @@ export function topology(scenario: Scenario): GatewayNode[] {
           ['UDP DNS', interrupted ? '25 из 30 ответили' : '30 из 30 ответили', interrupted ? 'warn' : 'ok'],
           ['HTTPS', interrupted ? '25 из 30 ответили' : '30 из 30 ответили', interrupted ? 'warn' : 'ok'],
         ],
-        settings: [['Интерфейс на VPS 1', 'awg-out'], ['MTU', '1376'], ['VPN_LINK', '••••••••'], ['При отказе', 'Блокировка']],
+        settings: [['Интерфейс на шлюзе', 'awg-out'], ['MTU', '1376'], ['VPN_LINK', '••••••••'], ['При отказе', 'Блокировка']],
         events: interrupted ? [
           ['18:42:26 UTC', 'DNS и HTTPS снова отвечают', 'ok'],
           ['18:42:11 UTC', 'DNS и HTTPS · первые таймауты', 'warn'],
@@ -72,7 +72,7 @@ export function topology(scenario: Scenario): GatewayNode[] {
       },
     },
     {
-      id: 'block', title: 'Блокировка', role: 'BLOCK', location: 'VPS 1 · политика',
+      id: 'block', title: 'Блокировка', role: 'BLOCK', location: 'Политика шлюза',
       status: 'Действие политики', tone: 'neutral',
       details: {
         checks: [['Действие', 'Пакеты блокируются']],

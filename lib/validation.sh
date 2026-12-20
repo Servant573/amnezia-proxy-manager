@@ -106,6 +106,7 @@ validate_gateway_config() {
     for item in "${GATEWAY_MATCH_ACTION:-}" "${GATEWAY_DEFAULT_ACTION:-}"; do
         [[ "$item" == direct || "$item" == tunnel || "$item" == block ]] || die 'Действия шлюза: direct, tunnel или block'
     done
+    validate_gateway_cidr_sources GATEWAY_BLOCK_CIDRS GATEWAY_BLOCK_CIDR_URLS
     validate_gateway_cidr_sources GATEWAY_CIDRS GATEWAY_CIDR_URLS
     validate_gateway_cidr_sources GATEWAY_FORCE_TUNNEL_CIDRS GATEWAY_FORCE_TUNNEL_CIDR_URLS
     if [[ "$GATEWAY_MATCH_ACTION" == tunnel || "$GATEWAY_DEFAULT_ACTION" == tunnel ||

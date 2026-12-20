@@ -3,6 +3,7 @@ import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { Activity, ChevronDown, Clock3, Focus, Minus, Network, Plus } from '@lucide/vue'
 import { MarkerType, setupVueFlow, VueFlow } from '@xyflow/vue'
 import type { Edge, Node } from '@xyflow/vue'
+import RouteInspector from './RouteInspector.vue'
 import QualityPanel from './QualityPanel.vue'
 import DevicesPanel from './DevicesPanel.vue'
 import DraftTopology from './DraftTopology.vue'
@@ -79,6 +80,17 @@ function initialNodes(): FlowNode[] {
 }
 
 const nodes = ref(initialNodes())
+const highlighted = ref<NodeId | null>(null)
+function highlight(node: NodeId | null) {
+  highlighted.value = node
+  if (!node) return
+  const target = details.value.find(item => item.id === node)
+  if (!target) return
+  if (target.ispNumber) pair.value = Math.floor((target.ispNumber - 1) / 2)
+  activeNode.value = node
+  section.value = 'checks'
+}
+watch(mode, () => highlight(null))
 const edges = computed<Edge[]>(() => [
   { id: 'client-gateway', source: 'client', target: 'gateway', class: edgeClass('client') || edgeClass('gateway') },
   { id: 'gateway-direct', source: 'gateway', target: 'direct', class: edgeClass('direct') },
@@ -88,7 +100,12 @@ const edges = computed<Edge[]>(() => [
     class: node.tone === 'warn' ? 'edge-warn' : node.tone === 'ok' ? 'edge-vpn' : '',
   })),
   { id: 'gateway-block', source: 'gateway', target: 'block', class: 'edge-block' },
-])
+].map(edge => {
+  if (highlighted.value && (edge.target === 'gateway' || edge.target === highlighted.value)) {
+    return { ...edge, class: 'edge-inspected', animated: true }
+  }
+  return edge
+}))
 const edgeDefaults = { type: 'smoothstep', selectable: false, deletable: false, markerEnd: { type: MarkerType.ArrowClosed } } as const
 const selected = computed(() => nodes.value.find(node => node.id === activeNode.value)?.data)
 
@@ -196,8 +213,8 @@ onUnmounted(() => {
     <div class="page-heading">
       <div>
         <h1>{{ mode === 'devices' ? 'Устройства' : 'Топология' }}</h1>
-        <p v-if="mode === 'devices'">Клиентские профили AmneziaWG на первом VPS</p>
-        <p v-else>{{ mode === 'live' ? (isps.length ? 'Маршруты шлюза и выходы ISP' : 'Устройство → VPS 1 → VPS 2') : 'План узлов и связей хранится в браузере.' }}</p>
+        <p v-if="mode === 'devices'">Клиентские профили AmneziaWG на шлюзе</p>
+        <p v-else>{{ mode === 'live' ? (isps.length ? 'Маршруты шлюза и выходы ISP' : 'Устройство → Шлюз → VPN-выход') : 'План узлов и связей хранится в браузере.' }}</p>
       </div>
       <div class="page-actions">
         <label v-if="demoMode && mode === 'live'" class="scenario">
@@ -218,6 +235,8 @@ onUnmounted(() => {
       </div>
     </div>
 
+    <RouteInspector v-if="mode === 'live' && !demoMode"
+      :policy-id="!unavailable && snapshot?.policy.verified ? snapshot.policyId : null" @highlight="highlight" />
     <DraftTopology v-if="mode === 'draft'" />
     <DevicesPanel v-else-if="mode === 'devices'" :demo="demoMode" />
     <div v-else class="workspace">

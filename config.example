@@ -3,7 +3,7 @@ VPN_ON=true
 PROXY_ON=true
 # BLOCK_IPV6 управляется отдельно, включая режим только proxy.
 
-# Шлюз на первом VPS. При включении задайте интерфейсы, список и два действия.
+# Режим шлюза. При включении задайте интерфейсы, список и два действия.
 # PROXY_ON=off. VPN_ON=on нужен для действия tunnel. См. docs/CONFIGURATION.md.
 # GATEWAY_ON=on
 # GATEWAY_INGRESS_IF=awg-in

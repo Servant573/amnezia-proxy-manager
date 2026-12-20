@@ -3,6 +3,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 import errno
 import fcntl
+import hashlib
 from http.client import HTTPException, HTTPResponse
 import ipaddress
 import json
@@ -28,51 +29,125 @@ HISTORY_LIMIT = 20
 ROUTE_LABEL = {"block": "BLOCK", "direct": "DIRECT", "tunnel": "VPN"}
 
 
-def match_element(address, elements):
-    for element in elements:
-        if isinstance(element, str):
-            if address == ipaddress.IPv4Address(element):
-                return element
-        elif "prefix" in element:
-            prefix = element["prefix"]
-            network = ipaddress.IPv4Network(f'{prefix["addr"]}/{prefix["len"]}')
-            if address in network:
-                return str(network)
-        elif "range" in element:
-            start, end = element["range"]
-            if ipaddress.IPv4Address(start) <= address <= ipaddress.IPv4Address(end):
-                return f"{start}–{end}"
-        else:
-            raise ValueError("Неизвестный формат элемента IPv4 в nftables")
-    return None
+def bounds(element):
+    if isinstance(element, str):
+        network = ipaddress.IPv4Network(element, strict=False)
+    elif "prefix" in element:
+        prefix = element["prefix"]
+        network = ipaddress.IPv4Network(f'{prefix["addr"]}/{prefix["len"]}')
+    elif "range" in element:
+        start, end = element["range"]
+        return int(ipaddress.IPv4Address(start)), int(ipaddress.IPv4Address(end))
+    else:
+        raise ValueError("Неизвестный формат элемента IPv4 в nftables")
+    return int(network.network_address), int(network.broadcast_address)
 
 
-def explain(address, session_id, match_action, default_action):
-    address = ipaddress.IPv4Address(address)
+def format_range(start, end):
+    first = ipaddress.IPv4Address(start)
+    if start == end:
+        return str(first)
+    size = end - start + 1
+    if size & (size - 1) == 0 and start % size == 0:
+        return f"{first}/{33 - size.bit_length()}"
+    return f"{first}–{ipaddress.IPv4Address(end)}"
+
+
+def policy_id(session):
+    return hashlib.sha256(session.encode()).hexdigest()[:16] if session else None
+
+
+def active_sets(session_id):
     objects = json.load(sys.stdin)["nftables"]
     chains = {item["chain"]["name"]: item["chain"] for item in objects if "chain" in item}
-    sets = {item["set"]["name"]: item["set"] for item in objects if "set" in item}
+    sets = {item["set"]["name"]: item["set"].get("elem", []) for item in objects if "set" in item}
     if (chains.get("apm_session", {}).get("comment") != f"apm-{session_id}"
             or "classify" not in chains or "destinations" not in sets):
         raise ValueError("Активная политика шлюза не подтверждена")
-    if address in ipaddress.IPv4Network("169.254.0.0/16"):
-        print(f"{address} → BLOCK (link-local 169.254.0.0/16)")
-        return
-    forced = match_element(address, sets.get("force_tunnel", {}).get("elem", []))
-    if forced:
-        print(f"{address} → VPN (принудительный VPN, {forced})")
-        return
+    return sets
+
+
+def rules(sets, match_action, default_action):
+    # Same precedence as gateway_activate. Only ISP has a separate non-TCP action.
+    yield ["169.254.0.0/16"], "BLOCK", "link-local", None
+    yield sets.get("blocked", []), "BLOCK", "список блокировки", None
+    yield sets.get("force_tunnel", []), "VPN", "принудительный VPN", None
     for name, entries in sets.items():
         if re.fullmatch(r"isp_[0-9]+", name):
-            prefix = match_element(address, entries.get("elem", []))
-            if prefix:
-                print(f"{address} → ISP #{name[4:]} (TCP, {prefix}), остальное BLOCK")
-                return
-    matched = match_element(address, sets["destinations"].get("elem", []))
-    if matched:
-        print(f"{address} → {ROUTE_LABEL[match_action]} (обычный список, {matched})")
-    else:
-        print(f"{address} → {ROUTE_LABEL[default_action]} (действие по умолчанию)")
+            label = "ISP #" + name[4:]
+            yield entries, label, label + " · только TCP", int(name[4:])
+    yield sets["destinations"], ROUTE_LABEL[match_action], "обычный список", None
+    yield ["0.0.0.0/0"], ROUTE_LABEL[default_action], "действие по умолчанию", None
+
+
+def explain(address, session_id, match_action, default_action, output=""):
+    ip = int(ipaddress.IPv4Address(address))
+    for entries, label, reason, number in rules(active_sets(session_id), match_action, default_action):
+        for element in entries:
+            start, end = bounds(element)
+            if not start <= ip <= end:
+                continue
+            prefix = None if reason == "действие по умолчанию" else format_range(start, end)
+            if output == "--json":
+                print(json.dumps(dict(address=address, policyId=policy_id(session_id),
+                                      tcp=label, udp="BLOCK" if number else label, isp=number,
+                                      reason=reason, prefix=prefix)))
+            elif number:
+                print(f"{address} → {label} (TCP, {prefix}), остальное BLOCK")
+            else:
+                detail = f"{reason}, {prefix}" if prefix else reason
+                if reason == "link-local":
+                    detail = f"{reason} {prefix}"
+                print(f"{address} → {label} ({detail})")
+            return
+
+
+def route_changes(current, candidate):
+    # Sweep prefix boundaries, including overlaps and the two default routes.
+    events = []
+    for side, policy in enumerate((current, candidate)):
+        for priority, (entries, label, _, number) in enumerate(policy):
+            action = (label, "BLOCK" if number else label)
+            for entry in entries:
+                start, end = bounds(entry)
+                events.append((start, side, priority, action, 1))
+                events.append((end + 1, side, priority, action, -1))
+    active = [{}, {}]
+    changes = []
+    previous = 0
+    for point, side, priority, action, delta in sorted(events):
+        if previous < point:
+            before, after = (min(table)[1] for table in active)
+            if before != after:
+                if changes and changes[-1][1] == previous and changes[-1][2:] == [before, after]:
+                    changes[-1][1] = point
+                else:
+                    changes.append([previous, point, before, after])
+            previous = point
+        # A draft can contain several overlapping prefixes for one action.
+        key = (priority, action)
+        table = active[side]
+        table[key] = table.get(key, 0) + delta
+        if not table[key]:
+            del table[key]
+
+    rows = []
+    for start, stop, before, after in changes:
+        rows.append(dict(destination=format_range(start, stop - 1), before=before, after=after,
+                         blocked=any(old != "BLOCK" and new == "BLOCK" for old, new in zip(before, after))))
+    return rows
+
+
+def diff(session, match, default, new_match, new_default, external):
+    current = rules(active_sets(session), match, default)
+    with os.fdopen(3) as data:
+        proposed = {name: data.readline().split() for name in ("blocked", "force_tunnel", "destinations")}
+        for i, line in enumerate(data, 1):
+            if line.strip():
+                proposed[f"isp_{i}"] = line.strip().split(",")
+    rows = route_changes(current, rules(proposed, new_match, new_default))
+    print(json.dumps(dict(policyId=policy_id(session), external=external == "1", rows=rows,
+                          beforeDefault=ROUTE_LABEL[default], afterDefault=ROUTE_LABEL[new_default])))
 
 
 def bind_probe(sock, interface, index):
@@ -312,6 +387,7 @@ def snapshot(path, phase, session, policy, tunnel, route, ingress, wan, interfac
         "version": 1,
         "observedAt": time.time(),
         "phase": phase,
+        "policyId": policy_id(session),
         "policy": {"verified": policy == "1", "match": match_action or None, "default": default_action or None},
         "ingress": {"interface": ingress or None, "link": snapshot_link(ingress)},
         "wan": {"interface": wan or None, "link": snapshot_link(wan)},
@@ -383,7 +459,7 @@ def watch(interface, seconds, path, session):
     context = ssl.create_default_context()
     checks = {name: {"ok": 0, "total": 0, "incidents": []} for name in ("DNS", "HTTPS")}
     print(f"Исходящий VPN {interface}: DNS {DNS_ADDRESS}, HTTPS {HTTPS_HOST}. "
-          "Проверка с VPS №1.", flush=True)
+          "Проверка со шлюза.", flush=True)
     previous = snapshot_link(interface)
     mtu = previous["mtu"] if previous else None
     points = []
@@ -444,6 +520,8 @@ def main(args):
     mode, *values = args
     if mode == "explain":
         explain(*values)
+    elif mode == "diff":
+        diff(*values)
     elif mode == "snapshot":
         snapshot(*values)
     elif mode == "probe-isp":

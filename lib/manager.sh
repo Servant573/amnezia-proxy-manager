@@ -51,7 +51,7 @@ run_startup_healthcheck() {
 }
 
 do_start() {
-    local gateway_networks gateway_force_tunnel
+    local gateway_networks gateway_force_tunnel gateway_block
     log INFO "========== ЗАПУСК =========="
     load_config
     check_stop_requested
@@ -62,6 +62,8 @@ do_start() {
     session_write || die "Не удалось сохранить режим сессии"
     if (( GATEWAY_ON )); then
         gateway_prepare || die 'Не удалось подготовить шлюз'
+        gateway_block=$(gateway_cidrs "$GATEWAY_BLOCK_CIDRS" "$GATEWAY_BLOCK_CIDR_URLS") \
+            || die 'Не удалось подготовить список блокировки'
         gateway_networks=$(gateway_cidrs "$GATEWAY_CIDRS" "$GATEWAY_CIDR_URLS") \
             || die 'Не удалось подготовить список шлюза'
         gateway_force_tunnel=$(gateway_cidrs "$GATEWAY_FORCE_TUNNEL_CIDRS" "$GATEWAY_FORCE_TUNNEL_CIDR_URLS") \
@@ -91,7 +93,7 @@ do_start() {
         check_stop_requested
     fi
     if (( GATEWAY_ON )); then
-        gateway_activate "$gateway_networks" "$gateway_force_tunnel" || die 'Не удалось активировать правила шлюза'
+        gateway_activate "$gateway_networks" "$gateway_force_tunnel" "$gateway_block" || die 'Не удалось активировать правила шлюза'
         check_stop_requested
     fi
     if (( VPN_ON && PROXY_ON )); then

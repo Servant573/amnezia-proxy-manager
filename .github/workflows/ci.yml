@@ -78,6 +78,8 @@ jobs:
           node-version: '24.22.1'
       - name: Build gateway UI
         run: make ui-build
+      - name: Test named destination lists
+        run: node --test tests/gateway-lists.mjs
       - name: Test confirmed gateway changes
         run: python3 tests/gateway-ui-apply.py
       - name: Verify reproducible archive and installation

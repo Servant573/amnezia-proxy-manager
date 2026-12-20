@@ -69,7 +69,8 @@ apm ${VERSION}
   devices pause|resume <имя>  Приостановить или возобновить доступ
   revoke link <имя>  Отозвать доступ устройства, созданного через APM
   gateway firewall  Вывести базовые правила nftables для шлюза
-  gateway explain <IPv4>  Показать действие активной политики для назначения
+  gateway diff  Сравнить активные правила с конфигом и вывести изменения в JSON
+  gateway explain <IPv4> [--json]  Показать действие активной политики для назначения
   gateway probe-isp <номер|all>  Проверить HTTPS и внешний IPv4 через ISP
   gateway history  Показать недавние замеры исходящего VPN
   gateway snapshot  Вывести состояние и замеры шлюза в JSON
@@ -165,8 +166,15 @@ main() {
             1:firewall)
                 ( LOG_TO_FILE=0; load_config >/dev/null; (( GATEWAY_ON )) || die 'GATEWAY_ON выключен'; gateway_firewall )
                 ;;
+            1:diff)
+                init_paths && do_gateway_diff
+                ;;
             2:probe-isp)
                 init_paths && do_gateway_probe_isp "$2"
+                ;;
+            3:explain)
+                [[ "$3" == --json ]] || return 2
+                init_paths && do_gateway_explain "$2" --json
                 ;;
             2:explain)
                 init_paths && do_gateway_explain "$2"
@@ -178,7 +186,7 @@ main() {
                 do_gateway_snapshot
                 ;;
             *)
-                echo 'Использование: apm gateway firewall | explain <IPv4> | probe-isp <номер|all> | history | snapshot' >&2
+                echo 'Использование: apm gateway firewall | diff | explain <IPv4> [--json] | probe-isp <номер|all> | history | snapshot' >&2
                 return 2
                 ;;
         esac

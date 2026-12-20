@@ -151,6 +151,9 @@ EOF
 
 gateway_egress_policy() {
     local ingress="$1" wan="$2" tunnel="$3"
+    if [[ -n "$block_prefixes" ]]; then
+        echo "add rule inet apm_gateway permit meta nfproto ipv4 oif $ingress ct direction reply ct original ip daddr @blocked drop"
+    fi
     if [[ "$GATEWAY_MATCH_ACTION" == direct || "$GATEWAY_DEFAULT_ACTION" == direct ]]; then
         gateway_egress_rules "$ingress" "$wan" "$GATEWAY_DIRECT_MARK" direct
     fi
@@ -188,7 +191,7 @@ gateway_activate() {
         gateway_start_isp || return 1
         priority=-110
     fi
-    local gateway_ingress_index wan_index tunnel_index gateway_boot rules probe_rules routes prefixes="$1" force_prefixes="$2"
+    local gateway_ingress_index wan_index tunnel_index gateway_boot rules probe_rules routes prefixes="$1" force_prefixes="$2" block_prefixes="${3:-}"
     gateway_ingress_index=$(interface_index "$GATEWAY_INGRESS_IF") || return 1
     wan_index=$(interface_index "$GATEWAY_WAN_IF") || return 1
     if (( VPN_ON )); then
@@ -224,6 +227,11 @@ create chain inet apm_gateway classify { type filter hook prerouting priority $p
 create chain inet apm_gateway source_nat { type nat hook postrouting priority 95; policy accept; }
 add rule inet apm_gateway classify meta iif $gateway_ingress_index ip daddr 169.254.0.0/16 drop
 EOF
+        if [[ -n "$block_prefixes" ]]; then
+            echo 'create set inet apm_gateway blocked { type ipv4_addr; flags interval; }'
+            printf 'add element inet apm_gateway blocked { %s }\n' "$block_prefixes"
+            gateway_classify_rule 'ip daddr @blocked' block
+        fi
         if [[ -n "$force_prefixes" ]]; then
             echo 'create set inet apm_gateway force_tunnel { type ipv4_addr; flags interval; }'
             printf 'add element inet apm_gateway force_tunnel { %s }\n' "$force_prefixes"
@@ -301,7 +309,7 @@ gateway_zapret2_rules_ready() {
 }
 
 gateway_forwarding_rules_active() {
-    local table="$1" actual expected force_prefixes=''
+    local table="$1" actual expected force_prefixes='' block_prefixes=''
     actual=$(gateway_chain_body forward <<< "$table") || return 1
     expected=$(gateway_firewall | gateway_chain_body forward) || return 1
     [[ "${actual//[[:space:]]/}" == "${expected//[[:space:]]/}" ]] || return 1
@@ -309,6 +317,10 @@ gateway_forwarding_rules_active() {
     if [[ "$table" == *'set force_tunnel {'* ]] ||
         { (( VPN_ON )) && [[ "$GATEWAY_MATCH_ACTION" != tunnel && "$GATEWAY_DEFAULT_ACTION" != tunnel ]]; }; then
         force_prefixes=1
+    fi
+    if [[ "$table" == *'set blocked {'* ]]; then
+        [[ "$(gateway_chain_body classify <<< "$table")" == *'ip daddr @blocked drop'* ]] || return 1
+        block_prefixes=1
     fi
     actual=$(gateway_chain_body permit <<< "$table") || return 1
     expected=$(gateway_egress_policy "\"$GATEWAY_INGRESS_IF\"" "\"$GATEWAY_WAN_IF\"" "\"$WG_INTERFACE\"" |
@@ -364,6 +376,7 @@ stop_gateway() {
                     if [[ "$table" == *'chain zapret2_out {'* ]]; then echo 'delete chain inet apm_gateway zapret2_out'; fi
                     if [[ "$table" == *'chain zapret2_in {'* ]]; then echo 'delete chain inet apm_gateway zapret2_in'; fi
                     awk '$1 == "set" && $2 ~ /^isp_[0-9]+$/ { print "delete set inet apm_gateway " $2 }' <<< "$table"
+                    if [[ "$table" == *'set blocked {'* ]]; then echo 'delete set inet apm_gateway blocked'; fi
                     if [[ "$table" == *'set destinations {'* ]]; then echo 'delete set inet apm_gateway destinations'; fi
                     if [[ "$table" == *'set force_tunnel {'* ]]; then echo 'delete set inet apm_gateway force_tunnel'; fi
                 } | run_privileged nft -f - || return 1

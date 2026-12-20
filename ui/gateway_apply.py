@@ -166,7 +166,7 @@ class GatewayApply:
             if config_hash(previous) != revision:
                 raise ApplyError("Активный конфиг изменился. Повторите проверку черновика.")
             if candidate == previous:
-                raise ApplyError("Этот конфиг уже записан на VPS.")
+                raise ApplyError("Этот конфиг уже записан на шлюзе.")
             # The worker does the full readiness check before any replacement.
             self.managed()
             atomic_write(self.previous, previous)

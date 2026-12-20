@@ -73,8 +73,9 @@ function save() {
     <template v-if="isp">
       <label>
         Через этот прокси · IPv4 или CIDR
-        <textarea v-model="ispCidrs" rows="4" required maxlength="16384" placeholder="203.0.113.10, 198.51.100.0/24" />
+        <textarea v-model="ispCidrs" rows="4" maxlength="16384" placeholder="203.0.113.10, 198.51.100.0/24" />
       </label>
+      <p class="draft-note">Можно оставить пустым и назначить именованный список в «Конфиг APM».</p>
       <label><span><input v-model="ispAuth" class="inline-checkbox" type="checkbox"> Нужны логин и пароль</span></label>
       <p v-if="ispAuth" class="draft-note">Введите их в окне «Конфиг APM». В черновике они не сохраняются.</p>
       <p class="draft-note">Только TCP. Остальные протоколы и соединения при отказе прокси блокируются. Принудительный VPN имеет приоритет.</p>
@@ -86,7 +87,7 @@ function save() {
           Очередь NFQUEUE
           <input v-model="zapret2Queue" type="number" min="0" max="65535" step="1" required>
         </label>
-        <p v-if="zapret2" class="draft-note">Укажите очередь настроенного nfqws2 на первом VPS.</p>
+        <p v-if="zapret2" class="draft-note">Укажите очередь настроенного nfqws2 на шлюзе.</p>
       </template>
       <label>
         Режим MTU

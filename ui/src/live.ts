@@ -35,6 +35,7 @@ export type Snapshot = {
   phase: 'unconfigured' | 'stopped' | 'starting' | 'ready'
   monitor?: { ispBusy?: boolean; ispError?: string | null; enabled: boolean; automatic: boolean; busy: boolean; error: string | null
     events: { at: number; message: string; warning: boolean }[] }
+  policyId?: string | null
   policy: { ispCount?: number; verified: boolean; match: Action | null; default: Action | null }
   ingress: Connection
   wan: Connection
@@ -195,7 +196,7 @@ export function liveTopology(snapshot: Snapshot | null, offline = false): Gatewa
   const emptyEvents: DetailRow[] = [['Журнал', unknown]]
   return [
     {
-      id: 'client', title: 'Клиентский вход', role: 'Вход', location: ingress?.interface ?? 'VPS 1',
+      id: 'client', title: 'Клиентский вход', role: 'Вход', location: ingress?.interface ?? 'Шлюз',
       status: linkStatus(ingress?.link), tone: ingress?.link?.up === false ? 'warn' : 'neutral',
       details: {
         checks: [['Интерфейс', linkStatus(ingress?.link)], ['Состояние клиента', unknown]],
@@ -204,12 +205,12 @@ export function liveTopology(snapshot: Snapshot | null, offline = false): Gatewa
       },
     },
     {
-      id: 'gateway', title: 'APM-шлюз', role: 'Политика', location: 'VPS 1',
+      id: 'gateway', title: 'APM-шлюз', role: 'Политика', location: ingress?.interface ?? 'Маршрутизация',
       status: policyStatus, tone: policy?.verified ? 'ok' : snapshot?.phase === 'ready' ? 'warn' : 'neutral',
       details: {
         checks: [['Политика шлюза', policyStatus]],
         settings: [['Маршруты ISP', String(policy?.ispCount ?? 0)],
-          ...(policy?.ispCount ? [['Приоритет', 'Принудительный VPN → ISP → список → остальные'] as DetailRow,
+          ...(policy?.ispCount ? [['Приоритет', 'BLOCK → VPN → ISP → список → остальные'] as DetailRow,
             ['Не-TCP через ISP', 'BLOCK'] as DetailRow] : []),
           ['Из списка', policy?.match ? labels[policy.match] : unknown],
           ['По умолчанию', policy?.default ? labels[policy.default] : unknown]],
@@ -217,7 +218,7 @@ export function liveTopology(snapshot: Snapshot | null, offline = false): Gatewa
       },
     },
     {
-      id: 'direct', title: 'Прямой выход', role: 'DIRECT', location: wan?.interface ?? 'VPS 1',
+      id: 'direct', title: 'Прямой выход', role: 'DIRECT', location: wan?.interface ?? 'Шлюз',
       status: linkStatus(wan?.link), tone: wan?.link?.up === false ? 'warn' : 'neutral',
       details: {
         checks: [['Интерфейс', linkStatus(wan?.link)], ['Замер доступности', unknown]],
@@ -225,7 +226,7 @@ export function liveTopology(snapshot: Snapshot | null, offline = false): Gatewa
       },
     },
     {
-      id: 'vpn', title: 'Туннель VPN', role: 'VPN', location: 'VPS 1 → VPS 2',
+      id: 'vpn', title: 'VPN-выход', role: 'VPN', location: vpn?.interface ?? 'Исходящий туннель',
       zapret, status: vpnStatus, tone: vpnWarning ? 'warn' : vpn?.routeVerified ? 'ok' : 'neutral',
       details: {
         checks: [
@@ -236,7 +237,7 @@ export function liveTopology(snapshot: Snapshot | null, offline = false): Gatewa
           ['Сессия замера', last ? (last.currentSession ? 'Текущая' : 'Прошлая') : unknown],
         ],
         settings: [['Протокол', 'AmneziaWG · UDP'], ['Интерфейс', vpn?.interface ?? unknown], ['MTU', vpn?.link ? String(vpn.link.mtu) : unknown],
-          ['zapret2', z ? `NFQUEUE ${z.queue} · UDP между VPS` : 'Не настроен'],
+          ['zapret2', z ? `NFQUEUE ${z.queue} · UDP VPN-туннеля` : 'Не настроен'],
           ['DNS и ICMP', '1.1.1.1'], ['HTTPS', 'dns.google · 8.8.8.8'],
           ['Автозамер', snapshot?.monitor?.automatic ? '12 с каждую минуту' : 'Выключен']],
         events: events.length ? events : [['Журнал', vpn?.history === null ? 'История недоступна'
@@ -247,7 +248,7 @@ export function liveTopology(snapshot: Snapshot | null, offline = false): Gatewa
       },
     },
     {
-      id: 'block', title: 'Блокировка', role: 'BLOCK', location: 'VPS 1 · политика',
+      id: 'block', title: 'Блокировка', role: 'BLOCK', location: 'Политика шлюза',
       status: 'Действие политики', tone: 'neutral',
       details: {
         checks: [['Политика шлюза', policyStatus]], settings: [['Действие', 'BLOCK']],

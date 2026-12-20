@@ -1,6 +1,8 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { X } from '@lucide/vue'
+import RouteChanges, { type RoutePreview } from './RouteChanges.vue'
+import DestinationLists from './DestinationLists.vue'
 import GatewayApplyControls from './GatewayApplyControls.vue'
 import { gatewayActions } from './draft'
 import type { GatewaySettings, TopologyDraft } from './draft'
@@ -10,30 +12,37 @@ import { readProfile } from './profile'
 const props = defineProps<{ topology: TopologyDraft; gateway: GatewaySettings }>()
 const emit = defineEmits<{ close: []; settings: [value: GatewaySettings] }>()
 const dialog = ref<HTMLDialogElement | null>(null)
-const settings = ref({ ...props.gateway })
+const settings = ref({ ...props.gateway, lists: props.gateway.lists ?? [] })
 const vpnLink = ref('')
 const ingressDefaults = ref('')
 const initiallyForced = Boolean(settings.value.forceCidrs || settings.value.forceUrls)
-const review = computed(() => inspectGateway(props.topology, settings.value))
+// The modal locks graph editing. Resizing the canvas only changes node geometry.
+const topology = props.topology
+const review = computed(() => inspectGateway(topology, settings.value))
 const credentials = ref(review.value.isp.map(() => ({ user: '', password: '' })))
 const status = ref<'idle' | 'checking' | 'valid' | 'invalid'>('idle')
 const message = ref('')
+const routes = ref<RoutePreview>()
+const previewError = ref('')
+const resultArea = ref<HTMLElement>()
 const checked = ref<{ config: string; ticket: string } | null>(null)
 const demoMode = import.meta.env.DEV || new URLSearchParams(location.search).has('demo')
 let request: AbortController | undefined
 
 function config(profile: string, previewOnly = false) {
-  return renderGatewayConfig(settings.value, review.value.usesTunnel, review.value.tunnel, profile,
+  return renderGatewayConfig(review.value.settings, review.value.usesTunnel, review.value.tunnel, profile,
     review.value.isp, previewOnly ? undefined : credentials.value) + ingressDefaults.value
 }
 
 const preview = computed(() => config(vpnLink.value ? '••••••••' : '<профиль AmneziaWG>', true))
 
 watch(settings, value => emit('settings', { ...value }), { deep: true })
-watch([settings, vpnLink, review, credentials], () => {
+watch([settings, vpnLink, credentials], () => {
   request?.abort()
   status.value = 'idle'
   message.value = ''
+  routes.value = undefined
+  previewError.value = ''
   checked.value = null
   ingressDefaults.value = ''
 }, { deep: true })
@@ -47,6 +56,8 @@ async function validate() {
   request = check
   status.value = 'checking'
   message.value = ''
+  routes.value = undefined
+  previewError.value = ''
   checked.value = null
   ingressDefaults.value = ''
   const profileLink = review.value.usesTunnel ? vpnLink.value.trim() : ''
@@ -74,17 +85,21 @@ async function validate() {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ config: draftConfig }),
-      signal: AbortSignal.any([check.signal, AbortSignal.timeout(15_000)]),
+      signal: AbortSignal.any([check.signal, AbortSignal.timeout(25_000)]),
     })
     if (!response.ok) throw new Error('Config validation unavailable')
-    const result: { valid: boolean; message: string; ticket?: string; ingressDefaults?: string } = await response.json()
+    const result: { valid: boolean; message: string; ticket?: string; ingressDefaults?: string; routes?: RoutePreview; previewError?: string } = await response.json()
     if (check.signal.aborted) return
     status.value = result.valid ? 'valid' : 'invalid'
     message.value = result.message
-    if (result.valid && result.ticket) {
-      ingressDefaults.value = result.ingressDefaults ?? ''
+    ingressDefaults.value = result.ingressDefaults ?? ''
+    routes.value = result.routes
+    previewError.value = result.previewError ?? ''
+    if (result.valid && result.ticket && result.routes) {
       checked.value = { config: draftConfig + ingressDefaults.value, ticket: result.ticket }
     }
+    await nextTick()
+    resultArea.value?.scrollIntoView({ block: 'nearest' })
   } catch {
     if (check.signal.aborted) return
     status.value = 'invalid'
@@ -115,7 +130,7 @@ function download() {
     <div class="config-columns">
       <form id="gateway-config-form" class="draft-form config-form" @submit.prevent="validate">
         <fieldset>
-          <legend>Интерфейсы первого VPS</legend>
+          <legend>Интерфейсы шлюза</legend>
           <label>
             Входящий VPN
             <input v-model.trim="settings.ingress" required maxlength="15" autocomplete="off">
@@ -129,6 +144,7 @@ function download() {
             <input v-model.trim="settings.tunnel" required maxlength="15" autocomplete="off">
           </label>
         </fieldset>
+        <DestinationLists v-model="settings.lists" :isp="review.isp" />
         <fieldset v-for="({ link, title }, i) in review.isp" :key="link.id">
           <legend>ISP #{{ i + 1 }} · {{ title }}</legend>
           <p class="draft-note">{{ link.protocol }} · {{ link.host }}:{{ link.port }}</p>
@@ -139,12 +155,15 @@ function download() {
             <p class="draft-note">Скачанный и применённый конфиг содержат логин и пароль открытым текстом.</p>
           </template>
         </fieldset>
-        <p v-if="review.isp.length" class="draft-note">Сначала применяется принудительный VPN, затем ISP, обычный список и действие по умолчанию. Списки ISP не должны пересекаться.</p>
+        <p v-if="review.isp.length" class="draft-note">Списки разных ISP не должны пересекаться. Для ISP блокируются UDP и другие протоколы кроме TCP.</p>
         <fieldset>
           <legend>Правила маршрутизации</legend>
           <label>
             Для списка назначений
-            <select v-model="settings.match">
+            <select v-if="review.settings.match !== settings.match && !settings.cidrs.trim() && !settings.urls.trim()" disabled>
+              <option>DIRECT · именованный список</option>
+            </select>
+            <select v-else v-model="settings.match">
               <option v-for="(label, action) in gatewayActions" :key="action" :value="action">{{ label }}</option>
             </select>
           </label>
@@ -187,7 +206,11 @@ function download() {
         </ul>
         <p v-if="status === 'checking'" class="config-status" role="status">APM проверяет конфиг…</p>
         <p v-else-if="message" class="config-status" :data-tone="status === 'valid' ? 'ok' : 'warn'" role="status">{{ message }}</p>
-        <GatewayApplyControls v-if="!demoMode" :checked="checked" />
+        <div ref="resultArea">
+          <p v-if="previewError" role="alert" data-tone="warn">{{ previewError }}</p>
+          <RouteChanges v-if="routes" :preview="routes" />
+          <GatewayApplyControls v-if="!demoMode" :checked="checked" />
+        </div>
       </section>
     </div>
     <footer class="config-footer">

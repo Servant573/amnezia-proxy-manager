@@ -90,7 +90,7 @@ async function measure() {
     <header>
       <div>
         <h2><Activity :size="19" /> Качество VPN</h2>
-        <p>VPS 1 → VPS 2 → контрольные адреса · без участка до клиента</p>
+        <p>Шлюз → VPN-выход → контрольные адреса · без участка до клиента</p>
       </div>
       <div class="tools">
         <span v-if="demo">Демо</span>
@@ -130,7 +130,7 @@ async function measure() {
         <p>{{ channel === 'df' ? 'DF — пакет размером с MTU интерфейса без фрагментации IPv4.' : channel === 'echo' ? 'RTT — время ответа на небольшой ICMP-пакет (84 байта).' : channel === 'txBps' || channel === 'rxBps' ? 'Средняя скорость интерфейса за каждый интервал.' : 'Время до успешного ответа сервиса.' }} Оранжевым отмечены сбои.</p>
       </div>
     </template>
-    <p v-else class="empty">{{ snapshot?.vpn.history === null ? 'История недоступна.' : record ? 'В этом замере нет данных о качестве канала.' : 'Пока нет замеров.' }} Запустите <code>apm diagnose --watch 90</code> на VPS 1.</p>
+    <p v-else class="empty">{{ snapshot?.vpn.history === null ? 'История недоступна.' : record ? 'В этом замере нет данных о качестве канала.' : 'Пока нет замеров.' }} Запустите <code>apm diagnose --watch 90</code> на шлюзе.</p>
     <footer>DNS и ICMP · 1.1.1.1 &nbsp; HTTPS · dns.google (8.8.8.8). Отсутствие ответа ICMP само по себе не доказывает обрыв VPN.</footer>
   </section>
 </template>

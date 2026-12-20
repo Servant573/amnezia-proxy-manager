@@ -43,6 +43,28 @@ do_gateway_probe_isp() {
     python3 -B "$PROJECT_ROOT/lib/gateway_diagnostics.py" probe-isp "$SESSION_ID" "$1"
 }
 
+do_gateway_diff() (
+    LOG_TO_FILE=0
+    load_config >/dev/null
+    (( GATEWAY_ON )) || return 2
+    local match="$GATEWAY_MATCH_ACTION" fallback="$GATEWAY_DEFAULT_ACTION" external=0
+    if [[ -n "$GATEWAY_BLOCK_CIDR_URLS$GATEWAY_FORCE_TUNNEL_CIDR_URLS$GATEWAY_CIDR_URLS" ]]; then external=1; fi
+    if ! session_load || (( ! GATEWAY_ON )) || [[ "$SESSION_PHASE" != ready ]] ||
+        ! is_manager_running || ! gateway_active_rules >/dev/null; then
+        echo 'Активная политика шлюза не подтверждена' >&2
+        return 2
+    fi
+    # Session metadata contains active actions, but no destination lists or proxy secrets.
+    run_privileged nft -j list table inet apm_gateway |
+        python3 -B "$PROJECT_ROOT/lib/gateway_diagnostics.py" diff "$SESSION_ID" "$GATEWAY_MATCH_ACTION" "$GATEWAY_DEFAULT_ACTION" \
+            "$match" "$fallback" "$external" 3<<EOF
+$GATEWAY_BLOCK_CIDRS
+$GATEWAY_FORCE_TUNNEL_CIDRS
+$GATEWAY_CIDRS
+${ISP_PREFIXES:-}
+EOF
+)
+
 do_gateway_explain() {
     if ! is_ipv4 "$1"; then
         echo 'Укажите один IPv4-адрес назначения' >&2
@@ -53,7 +75,7 @@ do_gateway_explain() {
         return 2
     fi
     run_privileged nft -j list table inet apm_gateway | \
-        python3 "$PROJECT_ROOT/lib/gateway_diagnostics.py" explain "$1" "$SESSION_ID" "$GATEWAY_MATCH_ACTION" "$GATEWAY_DEFAULT_ACTION"
+        python3 -B "$PROJECT_ROOT/lib/gateway_diagnostics.py" explain "$1" "$SESSION_ID" "$GATEWAY_MATCH_ACTION" "$GATEWAY_DEFAULT_ACTION" "${2:-}"
 }
 
 gateway_vpn_route() {

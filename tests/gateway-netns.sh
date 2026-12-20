@@ -277,6 +277,18 @@ GATEWAY_ISP_ROUTES=[{"name":"ISP Test","protocol":"HTTP","host":"192.0.2.2","por
 EOF
 SSL_CERT_FILE="$work/probe.crt" start_gateway
 apm gateway snapshot | python3 -c 'import json,sys;s=json.load(sys.stdin);assert s["policy"]["verified"] and s["policy"]["ispCount"]==2 and "password" not in str(s)'
+apm gateway diff | python3 -c 'import json,sys; assert not json.load(sys.stdin)["rows"]'
+cp "$AMNEZIA_PROXY_CONFIG" "$work/draft.conf"
+echo 'GATEWAY_BLOCK_CIDRS=203.0.113.10' >> "$work/draft.conf"
+apm --config "$work/draft.conf" gateway diff | python3 -c '
+import json,sys
+diff = json.load(sys.stdin)
+assert diff["rows"] == [dict(destination="203.0.113.10", before=["ISP #1","BLOCK"],
+                             after=["BLOCK","BLOCK"], blocked=True)], diff'
+apm gateway explain 203.0.113.10 --json | python3 -c '
+import json,sys
+r=json.load(sys.stdin)
+assert r["tcp"]=="ISP #1" and r["udp"]=="BLOCK" and r["isp"]==1 and r["policyId"]'
 apm gateway explain 203.0.113.10 | grep -F 'ISP #1'
 apm gateway explain 203.0.113.20 | grep -F 'ISP #2'
 expect_exit 10 ISP-8080
@@ -431,7 +443,7 @@ if grep -q 'Планшет' "$work/remaining" "$work/awg-in.conf"; then exit 1; 
 [[ $(at "$gateway" awg show awg-in peers | wc -l) == 2 ]]
 at "$phone" ip link del tablet
 expect_exit 20 198.51.100.1
-echo 'OK: independent CLI profile, terminal QR, original peer and VPS2 exit'
+echo 'OK: independent CLI profile, terminal QR, original peer and VPN exit'
 at "$exit_node" ping -4 -q -I awg-vps -c 3 -W 1 10.20.0.2 >/dev/null
 snapshot=$(apm status) || { echo "$snapshot" >&2; exit 1; }
 grep -F 'Транзит: правила IPv4 загружены' <<< "$snapshot"
@@ -501,6 +513,7 @@ import sys
 with open(sys.argv[1]) as source:
     snapshot = json.load(source)
 assert snapshot["phase"] == "ready"
+assert len(snapshot["policyId"]) == 16
 assert snapshot["policy"] == {"verified": True, "match": "direct", "default": "tunnel"}
 assert snapshot["ingress"]["interface"] == "awg-in"
 assert snapshot["wan"]["interface"] == "wan"
@@ -554,7 +567,15 @@ apm gateway history | grep -F 'Последний handshake'
 blocked 10
 
 write_config tunnel direct
+echo 'GATEWAY_BLOCK_CIDRS=203.0.113.11/32' >> "$AMNEZIA_PROXY_CONFIG"
 start_gateway
+apm gateway explain 203.0.113.11 --json | python3 -c '
+import json,sys
+r=json.load(sys.stdin)
+assert r["tcp"]==r["udp"]=="BLOCK" and r["prefix"]=="203.0.113.11"'
+
+blocked 11
+if datagram 11 2>/dev/null; then echo 'BLOCK UDP leak'; exit 1; fi
 [[ "$(apm gateway explain 203.0.113.10)" == *'→ VPN (обычный список,'* ]]
 [[ "$(apm gateway explain 203.0.113.20)" == *'→ DIRECT (действие по умолчанию)' ]]
 expect_exit 10 198.51.100.1
@@ -564,6 +585,10 @@ blocked 10
 expect_exit 20 192.0.2.1
 if apm status > "$work/status"; then echo 'Диагностика пропустила удалённое правило маршрутизации' >&2; exit 1; fi
 grep -F 'Маршрут шлюза: FAIL' "$work/status"
+block_handle=$(at "$gateway" nft -a list chain inet apm_gateway classify |
+    awk '/ip daddr @blocked drop .*# handle/ {print $NF}')
+at "$gateway" nft delete rule inet apm_gateway classify handle "$block_handle"
+if apm gateway explain 203.0.113.11 >/dev/null 2>&1; then exit 1; fi
 apm stop
 wait "$manager" || true
 manager=

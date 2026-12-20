@@ -2,7 +2,7 @@ import type { XYPosition } from '@xyflow/vue'
 
 export const nodeKinds = {
   client: 'Устройство',
-  vps: 'VPS',
+  vps: 'Сервер',
   'external-vpn': 'Внешний VPN',
   proxy: 'Прокси',
   'isp-proxy': 'ISP-прокси',
@@ -38,7 +38,16 @@ export type DraftLink = LinkSettings & {
 export const gatewayActions = { block: 'BLOCK', direct: 'DIRECT', tunnel: 'VPN' } as const
 export type GatewayAction = keyof typeof gatewayActions
 
+export type DestinationList = {
+  id: string
+  name: string
+  target: string
+  cidrs: string
+  urls: string
+}
+
 export type GatewaySettings = {
+  lists?: DestinationList[]
   ingress: string
   wan: string
   tunnel: string

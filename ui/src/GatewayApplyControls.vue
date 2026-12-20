@@ -28,7 +28,7 @@ const phases = {
   awaiting: 'Шлюз готов. Проверьте подключение с устройства и подтвердите конфиг.',
   rolling_back: 'Восстанавливается прежний конфиг.', kept: 'Новый конфиг подтверждён.',
   rolled_back: 'Прежний конфиг восстановлен.', rejected: 'Пробный запуск отменён.',
-  rollback_failed: 'Откат требует проверки на VPS.',
+  rollback_failed: 'Откат требует проверки на шлюзе.',
 }
 let mounted = false
 let timer: number | undefined
@@ -75,7 +75,7 @@ async function send(path: string, body: object) {
     }
     target.value = payload
   } catch {
-    error.value = 'Ответ от VPS не получен. Проверьте состояние пробного запуска.'
+    error.value = 'Ответ от шлюза не получен. Проверьте состояние пробного запуска.'
   } finally {
     sending.value = false
   }
@@ -86,7 +86,7 @@ function apply() {
   const server = target.value
   if (!checked || !server?.enabled || pending.value || linkLost.value) return
   if (window.confirm('Пробный запуск на ' + server.host + '\n' + server.configPath
-    + '\n\nAPM перезапустится. Если вы не подтвердите новый конфиг после проверки связи, VPS вернёт прежний.')) {
+    + '\n\nAPM перезапустится. Если вы не подтвердите новый конфиг после проверки связи, шлюз вернёт прежний.')) {
     void send('/api/config/apply', checked)
   }
 }
@@ -98,20 +98,20 @@ function decide(decision: 'keep' | 'rollback') {
 </script>
 
 <template>
-  <section v-if="target?.enabled" class="config-apply" aria-label="Применение к VPS">
+  <section v-if="target?.enabled" class="config-apply" aria-label="Применение на шлюзе">
     <p class="config-target"><strong>{{ target.host }}</strong> · <code>{{ target.configPath }}</code></p>
     <p v-if="pending || target.message" role="status">
       {{ target.message || phases[target.phase ?? 'idle'] }}
       <template v-if="target.decision && pending && target.phase !== 'rolling_back'"> Решение принято сервером.</template>
     </p>
     <p v-if="target.phase === 'awaiting'">До автоматического отката {{ remaining }} с.</p>
-    <p v-if="target.phase === 'rollback_failed'">Резервная копия находится на VPS в <code>{{ target.backupPath }}</code>.</p>
-    <p v-if="linkLost || error" role="alert" data-tone="warn">{{ error || 'Связь с панелью VPS прервалась. Обновляю статус.' }}</p>
+    <p v-if="target.phase === 'rollback_failed'">Резервная копия находится на шлюзе в <code>{{ target.backupPath }}</code>.</p>
+    <p v-if="linkLost || error" role="alert" data-tone="warn">{{ error || 'Связь с панелью шлюза прервалась. Обновляю статус.' }}</p>
     <div class="draft-actions">
       <button
         v-if="!pending && target.phase !== 'rollback_failed'" type="button" class="draft-button primary"
         :disabled="!checked || sending || linkLost" @click="apply"
-      >Применить к VPS</button>
+      >Применить на шлюзе</button>
       <button
         v-if="target.phase === 'awaiting' && !target.decision" type="button" class="draft-button primary"
         :disabled="sending || linkLost || remaining === 0" @click="decide('keep')"
@@ -126,5 +126,5 @@ function decide(decision: 'keep' | 'rollback') {
       >Повторить откат</button>
     </div>
   </section>
-  <p v-else-if="target?.enabled === false" class="config-target">Пробное применение доступно в панели первого VPS с управлением шлюзом.</p>
+  <p v-else-if="target?.enabled === false" class="config-target">Пробное применение доступно в панели шлюза с паролем.</p>
 </template>
