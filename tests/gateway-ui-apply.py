@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Exercise confirmed changes without restarting a real gateway."""
+import asyncio
 import base64
+import ipaddress
 from http.client import HTTPConnection
 import json
 from pathlib import Path
@@ -9,17 +11,84 @@ from tempfile import TemporaryDirectory
 import threading
 import time
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ui"))
 import gateway_apply as apply
 import serve
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 import gateway_diagnostics as diagnostics
+import isp
 
 
 OLD = b"GATEWAY_ON=on\nGATEWAY_DEFAULT_ACTION=block\n"
 NEW = b"GATEWAY_ON=on\nGATEWAY_DEFAULT_ACTION=direct\n"
+
+
+class IspTests(unittest.TestCase):
+    def setUp(self):
+        self.route = dict(protocol="SOCKS5", host="proxy.example.org", port=1080, cidrs="203.0.113.8/30")
+
+    def test_lists_collapse_within_one_proxy_but_reject_cross_proxy_overlap(self):
+        routes = isp.parse_routes(json.dumps([dict(self.route, cidrs="203.0.113.8, 203.0.113.9 203.0.113.8")]))
+        self.assertEqual(list(map(str, routes[0]["cidrs"])), ["203.0.113.8/31"])
+        with self.assertRaisesRegex(isp.RouteError, r"ISP #1 и ISP #2"):
+            isp.parse_routes(json.dumps([self.route, dict(self.route, cidrs="203.0.113.10")]))
+
+    def test_invalid_proxy_does_not_expose_credentials(self):
+        for changed in [dict(cidrs=""), dict(cidrs="::1"), dict(cidrs="203.0.113.10/24"),
+                        dict(host="999.0.0.1"), dict(port=0), dict(protocol="UDP"), dict(user="")]:
+            with self.subTest(changed=changed), self.assertRaises(isp.RouteError) as error:
+                isp.parse_routes(json.dumps([{**self.route, "user": "test", "password": "hidden", **changed}]))
+            self.assertNotIn("hidden", str(error.exception))
+
+    def test_public_isp_stats_and_bounded_probe_history(self):
+        route = dict(self.route, name="ISP DE", user="private", password="secret")
+        stats = route["stats"] = isp.counters(route, 1)
+        self.assertNotIn("secret", json.dumps(stats))
+        self.assertNotIn("private", json.dumps(stats))
+        self.assertNotIn(route["host"], json.dumps(stats))
+
+        async def run():
+            limit = asyncio.Semaphore(1)
+            with patch.object(isp, "exit_ip", side_effect=["192.0.2.1"] * 10 + [ConnectionError()]):
+                for _ in range(11):
+                    await isp.check_route(route, None, None, limit)
+
+        asyncio.run(run())
+        self.assertFalse(stats["checking"])
+        self.assertEqual(len(stats["checks"]), 10)
+        self.assertIsNone(stats["checks"][0]["ip"])
+        self.assertEqual(stats["checks"][1]["ip"], "192.0.2.1")
+        self.assertEqual((stats["tx"], stats["rx"], stats["failed"], stats["connected"]), (0, 0, 0, 0))
+
+    def test_rate_counters_during_traffic(self):
+        async def run():
+            reader = asyncio.StreamReader()
+            writer = Mock(drain=AsyncMock())
+            stats = dict(rx=0, tx=0)
+            reader.feed_data(b"test")
+            reader.feed_eof()
+            await isp.pump(reader, writer, stats, "tx")
+            return stats
+        self.assertEqual(asyncio.run(run()), dict(rx=0, tx=4))
+
+    def test_socks_auth_and_rejected_downgrade(self):
+        async def handshake(response):
+            reader = asyncio.StreamReader()
+            reader.feed_data(response)
+            reader.feed_eof()
+            writer = Mock()
+            await isp.negotiate(reader, writer, dict(self.route, user="u", password="p"),
+                                ipaddress.IPv4Address("203.0.113.10"), 443)
+            return [call.args[0] for call in writer.write.call_args_list]
+
+        sent = asyncio.run(handshake(bytes([5, 2, 1, 0, 5, 0, 0, 3, 1, 97, 0, 80])))
+        self.assertEqual(sent, [bytes([5, 1, 2]), bytes([1, 1, 117, 1, 112]),
+                                bytes([5, 1, 0, 1, 203, 0, 113, 10, 1, 187])])
+        for response in (bytes([5, 0]), bytes([5, 2, 1, 1])):
+            with self.assertRaises(ConnectionError):
+                asyncio.run(handshake(response))
 
 
 class QualityTests(unittest.TestCase):
@@ -116,6 +185,19 @@ class QualityTests(unittest.TestCase):
             self.assertTrue(any(event["warning"] for event in events))
             self.assertNotIn(apply.config_hash(NEW), json.dumps(state))
 
+    def test_automatic_isp_checks_without_vpn(self):
+        monitor = serve.Monitor(["apm"], None, True)
+        stop = threading.Event()
+        stop.wait = lambda seconds: stop.set()
+        for verified in (False, True):
+            stop.clear()
+            state = dict(phase="ready", policy=dict(verified=verified), isp=[{}], vpn=dict(routeVerified=False))
+            with patch.object(monitor, "snapshot", return_value=state), patch.object(monitor, "measure_isp") as check:
+                monitor.schedule(stop)
+                self.assertEqual(check.call_count, int(verified))
+                if verified:
+                    check.assert_called_once_with("all")
+
     def test_auto_measure_only_with_verified_route(self):
         monitor = serve.Monitor(["apm"], None, True)
         stop = threading.Event()
@@ -177,6 +259,21 @@ class DevicePanel(unittest.TestCase):
             response = self.request("POST", self.headers, {"seconds": 900}, path)
             self.assertEqual(response.status, 200)
             self.assertEqual(run.call_args.args[0][-3:], ["diagnose", "--watch", "12"])
+
+    def test_isp_check_only_accepts_a_route_number_and_requires_authorization(self):
+        gateway = self.start_panel()
+        path = "/api/diagnostics"
+        with patch.object(serve.subprocess, "run") as run:
+            self.assertEqual(self.request("POST", {"Origin": self.headers["Origin"]}, {"isp": 1}, path).status, 401)
+            for value in (True, 0, 33, "all", "https://example.com"):
+                self.assertEqual(self.request("POST", self.headers, {"isp": value}, path).status, 400)
+            gateway.save({}, phase="awaiting")
+            self.assertEqual(self.request("POST", self.headers, {"isp": 2}, path).status, 409)
+            run.assert_not_called()
+            gateway.save({}, phase="kept")
+            run.return_value.returncode = 1
+            self.assertEqual(self.request("POST", self.headers, {"isp": 2}, path).status, 200)
+            self.assertEqual(run.call_args.args[0][-3:], ["gateway", "probe-isp", "2"])
 
     def test_no_device_access_without_panel_password(self):
         self.start_panel(False)

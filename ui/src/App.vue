@@ -9,7 +9,7 @@ import DraftTopology from './DraftTopology.vue'
 import TopologyNode from './TopologyNode.vue'
 import { topology } from './demo'
 import type { GatewayNode, NodeId, Scenario, Section } from './demo'
-import { liveTopology, time, linkRates } from './live'
+import { demoIsps, liveTopology, time, linkRates } from './live'
 import type { Snapshot } from './live'
 
 type FlowNode = Node<GatewayNode, 'gateway-node'>
@@ -19,23 +19,37 @@ const mode = ref<'live' | 'draft' | 'devices'>('live')
 const scenario = ref<Scenario>('intermittent')
 const snapshot = ref<Snapshot | null>(null)
 const unavailable = ref(false)
-const details = computed(() => demoMode ? topology(scenario.value) : liveTopology(snapshot.value))
+const details = computed(() => demoMode
+  ? [...topology(scenario.value), ...demoIsps(scenario.value === 'intermittent')]
+  : liveTopology(snapshot.value, unavailable.value))
+const isps = computed(() => details.value.filter(node => node.ispNumber))
+const pair = ref(0)
+const visible = computed(() => details.value.filter(node =>
+  !node.ispNumber || Math.floor((node.ispNumber - 1) / 2) === pair.value))
+const checking = ref(false)
+const ispMessage = ref('')
 const activeNode = ref<NodeId>('vpn')
 const section = ref<Section>('checks')
 const compactQuery = window.matchMedia('(max-width: 700px)')
 const vertical = ref(compactQuery.matches)
+const fitOptions = computed(() => vertical.value && isps.value.length
+  ? { padding: '28px' as const, maxZoom: 0.85 }
+  : { padding: 0.1, maxZoom: 1 })
 const { fitView, zoomIn, zoomOut } = setupVueFlow<FlowNode, Edge>()
 function edgeClass(id: NodeId) {
   return details.value.find(node => node.id === id)?.tone === 'warn' ? 'edge-warn' : ''
 }
 const vpn = computed(() => details.value.find(node => node.id === 'vpn'))
+const ispWarning = computed(() => snapshot.value?.isp === null || isps.value.some(node => node.tone === 'warn'))
 const headline = computed(() => {
-  if (demoMode) return scenario.value === 'intermittent' ? 'Перебои исходящего VPN' : 'Связь стабильна'
+  if (demoMode) return scenario.value === 'intermittent' ? 'Перебои VPN и ISP' : 'Связь стабильна'
   if (unavailable.value) return 'API APM недоступен'
   if (!snapshot.value) return 'Ожидание данных APM'
   if (snapshot.value.phase === 'unconfigured') return 'Режим шлюза не настроен'
   if (snapshot.value.phase !== 'ready') return snapshot.value.phase === 'starting' ? 'Запуск шлюза' : 'Шлюз остановлен'
-  return vpn.value?.status
+  if (snapshot.value.isp === null) return 'Нет статистики ISP'
+  if (ispWarning.value) return 'Проверьте ISP'
+  return snapshot.value.vpn.interface ? vpn.value?.status : details.value.find(node => node.id === 'gateway')?.status
 })
 
 const sections: { key: Section; label: string }[] = [
@@ -54,8 +68,9 @@ const mobilePositions: Record<NodeId, [number, number]> = {
 
 function initialNodes(): FlowNode[] {
   const positions = vertical.value ? mobilePositions : desktopPositions
-  return details.value.map(data => {
-    const [x, y] = positions[data.id]
+  return visible.value.map(data => {
+    const slot = ((data.ispNumber ?? 1) - 1) % 2
+    const [x, y] = data.ispNumber ? (vertical.value ? [slot * 224, 453] : [slot * 220, 318]) : positions[data.id]
     return {
       id: data.id, type: 'gateway-node', data, position: { x, y },
       ariaLabel: data.title, selected: data.id === activeNode.value, deletable: false,
@@ -68,6 +83,10 @@ const edges = computed<Edge[]>(() => [
   { id: 'client-gateway', source: 'client', target: 'gateway', class: edgeClass('client') || edgeClass('gateway') },
   { id: 'gateway-direct', source: 'gateway', target: 'direct', class: edgeClass('direct') },
   { id: 'gateway-vpn', source: 'gateway', target: 'vpn', class: vpn.value?.tone === 'warn' ? 'edge-warn' : vpn.value?.tone === 'ok' ? 'edge-vpn' : '' },
+  ...visible.value.filter(node => node.ispNumber).map((node, slot) => ({
+    id: 'gateway-' + node.id, source: 'gateway', target: node.id, sourceHandle: vertical.value && slot === 1 ? 'isp-right' : 'isp',
+    class: node.tone === 'warn' ? 'edge-warn' : node.tone === 'ok' ? 'edge-vpn' : '',
+  })),
   { id: 'gateway-block', source: 'gateway', target: 'block', class: 'edge-block' },
 ])
 const edgeDefaults = { type: 'smoothstep', selectable: false, deletable: false, markerEnd: { type: MarkerType.ArrowClosed } } as const
@@ -77,13 +96,48 @@ watch(() => nodes.value.find(node => node.selected)?.data.id, id => {
   if (id) activeNode.value = id
 })
 
-watch(details, value => {
+watch(activeNode, () => { ispMessage.value = '' })
+watch(() => isps.value.length, count => {
+  if (pair.value * 2 >= count) pair.value = 0
+})
+watch(visible, value => {
+  if (nodes.value.map(n => n.id).join() !== value.map(n => n.id).join()) {
+    if (!value.some(node => node.id === activeNode.value)) activeNode.value = value.find(n => n.ispNumber)?.id ?? 'gateway'
+    nodes.value = initialNodes()
+    requestAnimationFrame(fitTopology)
+    return
+  }
   const updated = new Map(value.map(node => [node.id, node]))
   nodes.value = nodes.value.map(node => ({ ...node, data: updated.get(node.data.id) ?? node.data }))
 })
 
+function chooseIsp(event: Event) {
+  const number = Number((event.target as HTMLSelectElement).value)
+  pair.value = Math.floor((number - 1) / 2)
+  activeNode.value = `isp-${number}`
+  section.value = 'checks'
+}
+
+async function probeIsp(number: number) {
+  checking.value = true
+  ispMessage.value = ''
+  try {
+    const response = await fetch('/api/diagnostics', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ isp: number }), signal: AbortSignal.timeout(55000) })
+    if (!response.ok) {
+      const { message } = await response.json()
+      if (selected.value?.ispNumber === number) ispMessage.value = message || 'Ошибка проверки ISP'
+    }
+  } catch {
+    if (selected.value?.ispNumber === number) ispMessage.value = 'Панель не ответила. Проверьте журнал ISP.'
+  } finally {
+    checking.value = false
+    void poll()
+  }
+}
+
 function fitTopology() {
-  void fitView({ padding: 0.1, maxZoom: 1 })
+  void fitView(fitOptions.value)
 }
 
 function updateLayout(event: MediaQueryListEvent) {
@@ -143,7 +197,7 @@ onUnmounted(() => {
       <div>
         <h1>{{ mode === 'devices' ? 'Устройства' : 'Топология' }}</h1>
         <p v-if="mode === 'devices'">Клиентские профили AmneziaWG на первом VPS</p>
-        <p v-else>{{ mode === 'live' ? 'Устройство → VPS 1 → VPS 2' : 'План узлов и связей хранится в браузере.' }}</p>
+        <p v-else>{{ mode === 'live' ? (isps.length ? 'Маршруты шлюза и выходы ISP' : 'Устройство → VPS 1 → VPS 2') : 'План узлов и связей хранится в браузере.' }}</p>
       </div>
       <div class="page-actions">
         <label v-if="demoMode && mode === 'live'" class="scenario">
@@ -167,10 +221,15 @@ onUnmounted(() => {
     <DraftTopology v-if="mode === 'draft'" />
     <DevicesPanel v-else-if="mode === 'devices'" :demo="demoMode" />
     <div v-else class="workspace">
-      <section class="canvas" aria-label="Схема маршрутов">
+      <section class="canvas" :class="{ 'has-isp': isps.length }" aria-label="Схема маршрутов">
         <div class="canvas-heading">
-          <span>Маршруты</span>
-          <span class="health-chip" :data-tone="unavailable ? 'warn' : vpn?.tone" aria-live="polite">
+          <select v-if="isps.length > 2" class="draft-button isp-picker" aria-label="Выбрать ISP"
+            :value="selected?.ispNumber ?? ''" @change="chooseIsp">
+            <option value="" disabled>ISP · {{ isps.length }}</option>
+            <option v-for="node in isps" :key="node.id" :value="node.ispNumber">#{{ node.ispNumber }} · {{ node.title }} · {{ node.status }}</option>
+          </select>
+          <span v-else>Маршруты</span>
+          <span class="health-chip" :data-tone="unavailable || ispWarning ? 'warn' : snapshot && !snapshot.vpn.interface ? details.find(n => n.id === 'gateway')?.tone : vpn?.tone" aria-live="polite">
             <Activity :size="15" aria-hidden="true" />
             {{ headline }}
           </span>
@@ -179,13 +238,13 @@ onUnmounted(() => {
         <VueFlow
           v-model:nodes="nodes" :edges="edges" :default-edge-options="edgeDefaults"
           :min-zoom="0.35" :max-zoom="2" :nodes-connectable="false"
-          :delete-key-code="null" :fit-view="true" :fit-view-options="{ padding: 0.1, maxZoom: 1 }"
+          :delete-key-code="null" :fit-view="true" :fit-view-options="fitOptions"
           :zoom-on-scroll="false" :pan-on-scroll="false" :prevent-scrolling="false"
           @node-click="activeNode = $event.node.data.id"
         >
           <template #node-gateway-node="props">
             <TopologyNode
-              :data="props.data" :selected="props.id === activeNode" :vertical="vertical"
+              :data="props.data" :selected="props.id === activeNode" :vertical="vertical" :has-isp="!!isps.length"
             />
           </template>
         </VueFlow>
@@ -208,6 +267,15 @@ onUnmounted(() => {
           >{{ item.label }}</button>
         </div>
         <div class="inspector-body" aria-live="polite">
+          <div v-if="selected.ispNumber && section === 'checks' && !demoMode" class="isp-control">
+            <button v-if="snapshot?.monitor?.enabled" class="draft-button primary" type="button"
+              :disabled="checking || snapshot.monitor.ispBusy || unavailable || !snapshot.policy.verified"
+              @click="probeIsp(selected.ispNumber)">{{ checking || snapshot.monitor.ispBusy ? 'Идёт проверка…' : 'Проверить внешний IP' }}</button>
+            <small>{{ snapshot?.monitor?.automatic ? 'Автоматически каждую минуту' : 'Автопроверка выключена' }} · api.ipify.org</small>
+            <small v-if="unavailable || ispMessage || snapshot?.monitor?.ispError" data-tone="warn">
+              {{ unavailable ? 'Панель недоступна. Данные не обновляются.' : ispMessage || snapshot?.monitor?.ispError }}
+            </small>
+          </div>
           <dl>
             <div v-for="[label, value, tone] in selected.details[section]" :key="label + value" class="detail">
               <dt>{{ label }}</dt>

@@ -30,6 +30,19 @@ do_diagnose() {
     python3 "$PROJECT_ROOT/lib/gateway_diagnostics.py" watch "$WG_INTERFACE" "$seconds" "$GATEWAY_HEALTH_FILE" "$SESSION_ID"
 }
 
+do_gateway_probe_isp() {
+    if ! session_load || (( ! ISP_COUNT )) || [[ "$SESSION_PHASE" != ready ]] ||
+        ! is_manager_running || ! gateway_active_rules >/dev/null; then
+        echo 'Активные маршруты ISP не подтверждены' >&2
+        return 2
+    fi
+    if [[ "$1" != all ]] && ! is_uint_between "$1" 1 "$ISP_COUNT"; then
+        echo 'Укажите номер активного ISP или all' >&2
+        return 2
+    fi
+    python3 -B "$PROJECT_ROOT/lib/gateway_diagnostics.py" probe-isp "$SESSION_ID" "$1"
+}
+
 do_gateway_explain() {
     if ! is_ipv4 "$1"; then
         echo 'Укажите один IPv4-адрес назначения' >&2
@@ -106,7 +119,7 @@ do_gateway_snapshot() (
     fi
     python3 "$PROJECT_ROOT/lib/gateway_diagnostics.py" snapshot "$GATEWAY_HEALTH_FILE" "$phase" "$session" \
         "$policy" "$tunnel" "$route" "$GATEWAY_INGRESS_IF" "$GATEWAY_WAN_IF" "$WG_INTERFACE" \
-        "$GATEWAY_MATCH_ACTION" "$GATEWAY_DEFAULT_ACTION" "$GATEWAY_ZAPRET2_QUEUE" "$zapret_rules" "$zapret_listener"
+        "$GATEWAY_MATCH_ACTION" "$GATEWAY_DEFAULT_ACTION" "$GATEWAY_ZAPRET2_QUEUE" "$zapret_rules" "$zapret_listener" "$ISP_COUNT"
 )
 
 do_test() {

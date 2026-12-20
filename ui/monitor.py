@@ -15,6 +15,8 @@ class Monitor:
         self.automatic = automatic
         self.lock = threading.Lock()
         self.probe_lock = threading.Lock()
+        self.isp_lock = threading.Lock()
+        self.isp_error = None
         self.previous = None
         self.events = deque(maxlen=50)
         self.error = None
@@ -56,6 +58,7 @@ class Monitor:
                 self.previous = (stamp, current)
             snapshot["monitor"] = {"enabled": self.apply is not None, "automatic": self.automatic,
                                    "busy": self.probe_lock.locked(), "error": self.error,
+                                   "ispBusy": self.isp_lock.locked(), "ispError": self.isp_error,
                                    "events": list(self.events)}
 
     def snapshot(self):
@@ -84,11 +87,34 @@ class Monitor:
         finally:
             self.probe_lock.release()
 
+    def measure_isp(self, number):
+        if not self.isp_lock.acquire(blocking=False):
+            raise ApplyError("Проверка ISP уже выполняется.")
+        try:
+            if self.apply and self.apply.state()["phase"] in PENDING | {"rollback_failed"}:
+                raise ApplyError("Сначала завершите применение конфигурации.")
+            self.isp_error = None
+            result = subprocess.run([*self.command, "gateway", "probe-isp", str(number)],
+                                    stdin=subprocess.DEVNULL, capture_output=True, timeout=50)
+            if result.returncode not in (0, 1):
+                self.isp_error = "Не удалось запустить проверку ISP. Проверьте шлюз и Python 3.11+."
+                raise ApplyError(self.isp_error)
+        except (OSError, subprocess.SubprocessError) as error:
+            self.isp_error = "Ошибка запуска или таймаут проверки ISP."
+            raise ApplyError(self.isp_error) from error
+        finally:
+            self.isp_lock.release()
+
     def schedule(self, stop):
         while not stop.is_set():
             start = time.monotonic()
             try:
                 status = self.snapshot()
+                if status["phase"] == "ready" and status.get("isp") and status["policy"]["verified"] and not self.isp_lock.locked():
+                    try:
+                        self.measure_isp("all")
+                    except ApplyError as error:
+                        self.isp_error = str(error)
                 if status["phase"] == "ready" and status["vpn"]["routeVerified"] and not self.probe_lock.locked():
                     self.measure()
             except ApplyError as error:

@@ -1,6 +1,10 @@
 #!/bin/bash
 
 GATEWAY_OWNED=0
+ISP_PORT=0
+ISP_COUNT=0
+ISP_PID=""
+GATEWAY_ISP_MARK=0x41504d03
 GATEWAY_ROUTE_TABLE=28642
 GATEWAY_RULE_PRIORITY=11000
 GATEWAY_PROBE_PRIORITY=11001
@@ -124,6 +128,7 @@ gateway_classify_rule() {
 
 gateway_egress_rules() {
     local ingress="$1" interface="$2" mark="$3" action="$4" reply_match=''
+    local i
     local reply_rule="add rule inet apm_gateway permit meta nfproto ipv4 iif $interface oif $ingress ct direction reply ct state established,related"
     cat <<EOF
 add rule inet apm_gateway permit meta nfproto ipv4 iif $ingress oif $interface meta mark $mark counter accept
@@ -139,6 +144,7 @@ EOF
         fi
         # A reply on the previous egress must not keep an old DIRECT flow open.
         if [[ -n "$force_prefixes" ]]; then reply_match+=' ct original ip daddr != @force_tunnel'; fi
+        for ((i=1; i<=ISP_COUNT; i++)); do reply_match+=" ct original ip daddr != @isp_$i"; done
         printf '%s %s counter accept\n' "$reply_rule" "$reply_match"
     fi
 }
@@ -151,8 +157,37 @@ gateway_egress_policy() {
     if (( VPN_ON )); then gateway_egress_rules "$ingress" "$tunnel" "$GATEWAY_TUNNEL_MARK" tunnel; fi
 }
 
+gateway_start_isp() {
+    local manager=$$
+    coproc ISP_RELAY { exec python3 -B "$PROJECT_ROOT/lib/isp.py" "$GATEWAY_INGRESS_IF" "$GATEWAY_WAN_IF" "$manager" "$SESSION_ID" <<< "$GATEWAY_ISP_ROUTES"; }
+    ISP_PID=$ISP_RELAY_PID
+    read -r -t 10 ISP_PORT <&"${ISP_RELAY[0]}" || return 1
+    is_uint_between "$ISP_PORT" 1 65535 || return 1
+    mapfile -t ISP_LISTS <<< "$ISP_PREFIXES"
+    ISP_COUNT=${#ISP_LISTS[@]}
+}
+
+gateway_isp_rules() {
+    local i
+    for ((i=1; i<=ISP_COUNT; i++)); do
+        echo "create set inet apm_gateway isp_$i { type ipv4_addr; flags interval; }"
+        echo "add element inet apm_gateway isp_$i { ${ISP_LISTS[i-1]} }"
+        echo "add rule inet apm_gateway classify meta iif $gateway_ingress_index ip daddr @isp_$i meta l4proto tcp meta mark set $GATEWAY_ISP_MARK return"
+        gateway_classify_rule "ip daddr @isp_$i" block
+    done
+    cat <<EOF
+create chain inet apm_gateway isp_nat { type nat hook prerouting priority -101; policy accept; }
+add rule inet apm_gateway isp_nat meta iif $gateway_ingress_index meta nfproto ipv4 meta mark $GATEWAY_ISP_MARK meta l4proto tcp redirect to :$ISP_PORT
+insert rule inet apm_gateway input meta iif $gateway_ingress_index meta mark $GATEWAY_ISP_MARK ct status dnat tcp dport $ISP_PORT counter accept
+EOF
+}
+
 gateway_activate() {
-    local sources="" source cidr
+    local sources="" source cidr priority=-90
+    if [[ -n "${GATEWAY_ISP_ROUTES:-}" ]]; then
+        gateway_start_isp || return 1
+        priority=-110
+    fi
     local gateway_ingress_index wan_index tunnel_index gateway_boot rules probe_rules routes prefixes="$1" force_prefixes="$2"
     gateway_ingress_index=$(interface_index "$GATEWAY_INGRESS_IF") || return 1
     wan_index=$(interface_index "$GATEWAY_WAN_IF") || return 1
@@ -185,7 +220,7 @@ gateway_activate() {
     {
         cat <<EOF
 create set inet apm_gateway destinations { type ipv4_addr; flags interval; }
-create chain inet apm_gateway classify { type filter hook prerouting priority -90; policy accept; }
+create chain inet apm_gateway classify { type filter hook prerouting priority $priority; policy accept; }
 create chain inet apm_gateway source_nat { type nat hook postrouting priority 95; policy accept; }
 add rule inet apm_gateway classify meta iif $gateway_ingress_index ip daddr 169.254.0.0/16 drop
 EOF
@@ -194,6 +229,7 @@ EOF
             printf 'add element inet apm_gateway force_tunnel { %s }\n' "$force_prefixes"
             gateway_classify_rule 'ip daddr @force_tunnel' tunnel
         fi
+        if (( ISP_COUNT )); then gateway_isp_rules; fi
         if [[ -n "$prefixes" ]]; then
             printf 'add element inet apm_gateway destinations { %s }\n' "$prefixes"
             gateway_classify_rule 'ip daddr @destinations' "$GATEWAY_MATCH_ACTION"
@@ -286,12 +322,26 @@ gateway_active_rules() {
     [[ "$owner" == "$SESSION_ID" ]] || return 1
     table=$(run_privileged nft -s -y -t list table inet apm_gateway) || return 1
     [[ "$table" == *"comment \"apm-$owner\""* && "$table" == *'chain classify {'* && "$table" == *'chain source_nat {'* ]] || return 1
+    if (( ISP_COUNT )); then
+        [[ "$table" == *"chain isp_nat {"* && "$table" == *"redirect to :$ISP_PORT"* &&
+           "$table" == *"ct status dnat tcp dport $ISP_PORT"* ]] || return 1
+        local i
+        for ((i=1; i<=ISP_COUNT; i++)); do
+            [[ "$table" == *"ip daddr @isp_$i meta l4proto tcp meta mark set $GATEWAY_ISP_MARK return"* &&
+               "$table" == *"ip daddr @isp_$i drop"* ]] || return 1
+        done
+    fi
     gateway_forwarding_rules_active "$table" || return 1
     printf '%s\n' "$table"
 }
 
 stop_gateway() {
     [[ -e "$GATEWAY_FILE" ]] || return 0
+    if [[ -n "$ISP_PID" && "$ISP_PID" == "${ISP_RELAY_PID:-}" ]]; then
+        kill "$ISP_PID" 2>/dev/null || true
+        wait "$ISP_PID" 2>/dev/null || true
+        ISP_PID=""
+    fi
     local owner boot ingress routed egress sources source current_boot tables table rules routes
     read -r owner boot ingress routed egress sources < "$GATEWAY_FILE" || return 1
     [[ "$owner" =~ ^[0-9a-f-]{36}$ && "$boot" =~ ^[0-9a-f-]{36}$ && "$routed" =~ ^[01]$ ]] && valid_interface_name "$ingress" || return 1
@@ -304,10 +354,16 @@ stop_gateway() {
             if [[ "$table" == *"comment \"apm-$owner\""* ]]; then
                 {
                     echo 'flush chain inet apm_gateway permit'
+                    if [[ "$table" == *'chain isp_nat {'* ]]; then
+                        echo 'flush chain inet apm_gateway input'
+                        echo "add rule inet apm_gateway input iifname \"$ingress\" drop"
+                        echo 'delete chain inet apm_gateway isp_nat'
+                    fi
                     if [[ "$table" == *'chain classify {'* ]]; then echo 'delete chain inet apm_gateway classify'; fi
                     if [[ "$table" == *'chain source_nat {'* ]]; then echo 'delete chain inet apm_gateway source_nat'; fi
                     if [[ "$table" == *'chain zapret2_out {'* ]]; then echo 'delete chain inet apm_gateway zapret2_out'; fi
                     if [[ "$table" == *'chain zapret2_in {'* ]]; then echo 'delete chain inet apm_gateway zapret2_in'; fi
+                    awk '$1 == "set" && $2 ~ /^isp_[0-9]+$/ { print "delete set inet apm_gateway " $2 }' <<< "$table"
                     if [[ "$table" == *'set destinations {'* ]]; then echo 'delete set inet apm_gateway destinations'; fi
                     if [[ "$table" == *'set force_tunnel {'* ]]; then echo 'delete set inet apm_gateway force_tunnel'; fi
                 } | run_privileged nft -f - || return 1

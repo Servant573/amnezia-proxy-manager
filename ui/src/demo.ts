@@ -1,5 +1,5 @@
 export type Section = 'checks' | 'settings' | 'events' | 'metrics'
-export type NodeId = 'client' | 'gateway' | 'direct' | 'vpn' | 'block'
+export type NodeId = `isp-${number}` | 'client' | 'gateway' | 'direct' | 'vpn' | 'block'
 export type Scenario = 'intermittent' | 'healthy'
 export type Tone = 'ok' | 'warn' | 'neutral'
 export type DetailRow = [label: string, value: string, tone?: Tone]
@@ -8,6 +8,7 @@ export type GatewayNode = {
   id: NodeId
   title: string
   role: string
+  ispNumber?: number
   zapret?: { text: string; tone: Tone }
   location: string
   status: string

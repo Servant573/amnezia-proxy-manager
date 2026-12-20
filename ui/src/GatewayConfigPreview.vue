@@ -15,20 +15,22 @@ const vpnLink = ref('')
 const ingressDefaults = ref('')
 const initiallyForced = Boolean(settings.value.forceCidrs || settings.value.forceUrls)
 const review = computed(() => inspectGateway(props.topology, settings.value))
+const credentials = ref(review.value.isp.map(() => ({ user: '', password: '' })))
 const status = ref<'idle' | 'checking' | 'valid' | 'invalid'>('idle')
 const message = ref('')
 const checked = ref<{ config: string; ticket: string } | null>(null)
 const demoMode = import.meta.env.DEV || new URLSearchParams(location.search).has('demo')
 let request: AbortController | undefined
 
-function config(profile: string) {
-  return renderGatewayConfig(settings.value, review.value.usesTunnel, review.value.tunnel, profile) + ingressDefaults.value
+function config(profile: string, previewOnly = false) {
+  return renderGatewayConfig(settings.value, review.value.usesTunnel, review.value.tunnel, profile,
+    review.value.isp, previewOnly ? undefined : credentials.value) + ingressDefaults.value
 }
 
-const preview = computed(() => config(vpnLink.value ? '••••••••' : '<профиль AmneziaWG>'))
+const preview = computed(() => config(vpnLink.value ? '••••••••' : '<профиль AmneziaWG>', true))
 
 watch(settings, value => emit('settings', { ...value }), { deep: true })
-watch([settings, vpnLink, review], () => {
+watch([settings, vpnLink, review, credentials], () => {
   request?.abort()
   status.value = 'idle'
   message.value = ''
@@ -127,6 +129,17 @@ function download() {
             <input v-model.trim="settings.tunnel" required maxlength="15" autocomplete="off">
           </label>
         </fieldset>
+        <fieldset v-for="({ link, title }, i) in review.isp" :key="link.id">
+          <legend>ISP #{{ i + 1 }} · {{ title }}</legend>
+          <p class="draft-note">{{ link.protocol }} · {{ link.host }}:{{ link.port }}</p>
+          <p class="draft-note">{{ link.ispCidrs }}</p>
+          <template v-if="link.ispAuth">
+            <label>Логин ISP #{{ i + 1 }}<input v-model="credentials[i].user" autocomplete="off" required maxlength="255"></label>
+            <label>Пароль ISP #{{ i + 1 }}<input v-model="credentials[i].password" type="password" autocomplete="off" required maxlength="255"></label>
+            <p class="draft-note">Скачанный и применённый конфиг содержат логин и пароль открытым текстом.</p>
+          </template>
+        </fieldset>
+        <p v-if="review.isp.length" class="draft-note">Сначала применяется принудительный VPN, затем ISP, обычный список и действие по умолчанию. Списки ISP не должны пересекаться.</p>
         <fieldset>
           <legend>Правила маршрутизации</legend>
           <label>

@@ -62,6 +62,11 @@ validate_config_values() {
     local key value item lo hi other
     local -a lows=() highs=()
     (( VPN_ON || PROXY_ON || ${GATEWAY_ON:-0} )) || die "VPN_ON и PROXY_ON выключены: запускать нечего"
+    if [[ -n "${GATEWAY_ISP_ROUTES:-}" ]]; then
+        (( GATEWAY_ON )) || die 'GATEWAY_ISP_ROUTES требует режим шлюза'
+        ISP_PREFIXES=$(python3 -B "$PROJECT_ROOT/lib/isp.py" <<< "$GATEWAY_ISP_ROUTES") \
+            || die "${ISP_PREFIXES:-Не удалось проверить маршруты ISP}"
+    fi
     if [[ -n "${GATEWAY_ZAPRET2_QUEUE:-}" ]]; then
         (( GATEWAY_ON && VPN_ON )) || die 'GATEWAY_ZAPRET2_QUEUE требует шлюз с исходящим VPN'
         is_uint_between "$GATEWAY_ZAPRET2_QUEUE" 0 65535 || die 'GATEWAY_ZAPRET2_QUEUE: ожидается номер NFQUEUE от 0 до 65535'

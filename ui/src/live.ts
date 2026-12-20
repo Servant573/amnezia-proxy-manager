@@ -20,13 +20,22 @@ export type Quality = {
 export type Measurement = { quality?: Quality | null; start: number; end: number; currentSession: boolean; checks: Partial<Record<'DNS' | 'HTTPS', Probe>> }
 type Action = 'direct' | 'tunnel' | 'block'
 
+type IspCheck = { at: number; ip: string | null; ms: number | null }
+type Isp = {
+  number: number; name: string; protocol: string; prefixes: number; started: number
+  rx: number; tx: number; rxBps?: number; txBps?: number
+  active: number; connected: number; failed: number
+  lastConnected: number | null; lastFailed: number | null; checking: boolean; checks: IspCheck[]
+}
+
 export type Snapshot = {
+  isp?: Isp[] | null
   version: 1
   observedAt: number
   phase: 'unconfigured' | 'stopped' | 'starting' | 'ready'
-  monitor?: { enabled: boolean; automatic: boolean; busy: boolean; error: string | null
+  monitor?: { ispBusy?: boolean; ispError?: string | null; enabled: boolean; automatic: boolean; busy: boolean; error: string | null
     events: { at: number; message: string; warning: boolean }[] }
-  policy: { verified: boolean; match: Action | null; default: Action | null }
+  policy: { ispCount?: number; verified: boolean; match: Action | null; default: Action | null }
   ingress: Connection
   wan: Connection
   vpn: Connection & {
@@ -60,6 +69,12 @@ export function linkRates(next: Snapshot, previous: Snapshot | null) {
   if (!previous) return
   const seconds = next.observedAt - previous.observedAt
   if (seconds <= 0 || seconds > 30) return
+  for (const isp of next.isp ?? []) {
+    const old = previous.isp?.find(item => item.number === isp.number && item.started === isp.started)
+    if (!old) continue
+    if (isp.rx >= old.rx) isp.rxBps = (isp.rx - old.rx) / seconds
+    if (isp.tx >= old.tx) isp.txBps = (isp.tx - old.tx) / seconds
+  }
   for (const id of ['ingress', 'wan', 'vpn'] as const) {
     const link = next[id].link
     const old = previous[id].link
@@ -84,7 +99,47 @@ function counters(link?: Link | null): DetailRow[] {
   ]
 }
 
-export function liveTopology(snapshot: Snapshot | null): GatewayNode[] {
+function ispNode(isp: Isp, now: number, verified: boolean): GatewayNode {
+  const latest = isp.checks[0]
+  const fresh = verified && latest && now >= latest.at && now - latest.at <= 180
+  const status = !verified ? 'Правила не подтверждены' : isp.checking ? 'Проверка…'
+    : !latest ? 'Нет проверок' : !fresh ? 'Замер устарел' : latest.ip ? 'HTTPS доступен' : 'Сбой HTTPS'
+  const tone = !verified ? 'warn' : !fresh || isp.checking ? 'neutral' : latest.ip ? 'ok' : 'warn'
+  const events: DetailRow[] = isp.checks.map(check => [time(check.at),
+    check.ip ? check.ip + ' · ' + check.ms + ' мс' : 'Сбой HTTPS', check.ip ? 'ok' : 'warn'])
+  return {
+    id: `isp-${isp.number}`, title: isp.name, role: 'ISP #' + isp.number, ispNumber: isp.number,
+    location: fresh && latest.ip ? latest.ip : isp.protocol, status, tone,
+    details: {
+      checks: [['Проверка выхода', status, tone], ['Внешний IPv4', fresh && latest.ip ? latest.ip : '—'],
+        ['Время HTTPS', fresh && latest.ms != null ? latest.ms + ' мс' : '—'],
+        ['Последняя проверка', time(latest?.at)], ['Активные TCP', String(isp.active)],
+        ['Приём ↓', rate(isp.rxBps)], ['Передача ↑', rate(isp.txBps)]],
+      settings: [['Маршрут', 'ISP #' + isp.number], ['Протокол', isp.protocol === 'HTTP' ? 'HTTP CONNECT' : isp.protocol],
+        ['Префиксы IPv4', String(isp.prefixes)], ['При отказе', 'BLOCK'], ['Контрольный адрес', 'api.ipify.org']],
+      metrics: [['С начала сессии', time(isp.started)], ['Активные TCP', String(isp.active)],
+        ['Установлено', String(isp.connected)], ['Ошибки подключения', String(isp.failed)],
+        ['Приём ↓', rate(isp.rxBps)], ['Передача ↑', rate(isp.txBps)],
+        ['Принято', isp.rx.toLocaleString('ru') + ' Б'], ['Отправлено', isp.tx.toLocaleString('ru') + ' Б'],
+        ['Последний успех', time(isp.lastConnected)], ['Последняя ошибка', time(isp.lastFailed)]],
+      events: events.length ? events : [['Проверки выхода', 'Пока нет проверок']],
+    },
+  }
+}
+
+export function demoIsps(interrupted: boolean): GatewayNode[] {
+  const now = Date.UTC(2026, 11, 20, 18, 42, 26) / 1000
+  return [1, 2].map(n => {
+    const fail = interrupted && n === 2
+    return ispNode({ number: n, name: n === 1 ? 'ISP Москва' : 'ISP Берлин', protocol: n === 1 ? 'HTTP' : 'SOCKS5',
+      started: now - 900, active: fail ? 0 : n + 2, connected: n * 68, failed: fail ? 4 : 0,
+      lastConnected: now - 27, lastFailed: fail ? now - 10 : null, checking: false,
+      rx: n * 874320, tx: n * 42022, rxBps: fail ? 0 : 232000, txBps: fail ? 0 : 30400, prefixes: n + 1,
+      checks: [{ at: now - 5, ip: fail ? null : '192.0.2.' + n, ms: fail ? null : 167 * n }] }, now, true)
+  })
+}
+
+export function liveTopology(snapshot: Snapshot | null, offline = false): GatewayNode[] {
   const policy = snapshot?.policy
   const ingress = snapshot?.ingress
   const wan = snapshot?.wan
@@ -153,7 +208,10 @@ export function liveTopology(snapshot: Snapshot | null): GatewayNode[] {
       status: policyStatus, tone: policy?.verified ? 'ok' : snapshot?.phase === 'ready' ? 'warn' : 'neutral',
       details: {
         checks: [['Политика шлюза', policyStatus]],
-        settings: [['Из списка', policy?.match ? labels[policy.match] : unknown],
+        settings: [['Маршруты ISP', String(policy?.ispCount ?? 0)],
+          ...(policy?.ispCount ? [['Приоритет', 'Принудительный VPN → ISP → список → остальные'] as DetailRow,
+            ['Не-TCP через ISP', 'BLOCK'] as DetailRow] : []),
+          ['Из списка', policy?.match ? labels[policy.match] : unknown],
           ['По умолчанию', policy?.default ? labels[policy.default] : unknown]],
         events: transitions.length ? transitions.map(item => item.row) : emptyEvents, metrics: [['Счётчики правил', unknown]],
       },
@@ -196,5 +254,6 @@ export function liveTopology(snapshot: Snapshot | null): GatewayNode[] {
         events: transitions.length ? transitions.map(item => item.row) : emptyEvents, metrics: [['Счётчики правил', unknown]],
       },
     },
+    ...(snapshot?.isp?.map(isp => ispNode(isp, snapshot.observedAt, !offline && snapshot.policy.verified)) ?? []),
   ]
 }

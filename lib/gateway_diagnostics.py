@@ -18,6 +18,8 @@ import sys
 import tempfile
 import time
 
+import isp
+
 
 DNS_ADDRESS = "1.1.1.1"
 HTTPS_ADDRESS = "8.8.8.8"
@@ -60,6 +62,12 @@ def explain(address, session_id, match_action, default_action):
     if forced:
         print(f"{address} → VPN (принудительный VPN, {forced})")
         return
+    for name, entries in sets.items():
+        if re.fullmatch(r"isp_[0-9]+", name):
+            prefix = match_element(address, entries.get("elem", []))
+            if prefix:
+                print(f"{address} → ISP #{name[4:]} (TCP, {prefix}), остальное BLOCK")
+                return
     matched = match_element(address, sets["destinations"].get("elem", []))
     if matched:
         print(f"{address} → {ROUTE_LABEL[match_action]} (обычный список, {matched})")
@@ -299,7 +307,7 @@ def snapshot_link(interface):
 
 
 def snapshot(path, phase, session, policy, tunnel, route, ingress, wan, interface, match_action, default_action,
-             zapret_queue="", zapret_rules="0", zapret_listener="0"):
+             zapret_queue="", zapret_rules="0", zapret_listener="0", isp_count="0"):
     payload = {
         "version": 1,
         "observedAt": time.time(),
@@ -315,6 +323,13 @@ def snapshot(path, phase, session, policy, tunnel, route, ingress, wan, interfac
             "history": snapshot_history(Path(path), interface, session),
         },
     }
+    if int(isp_count):
+        payload["policy"]["ispCount"] = int(isp_count)
+        if session:
+            try:
+                payload["isp"] = isp.request(session)
+            except (OSError, ValueError):
+                payload["isp"] = None
     if zapret_queue:
         payload["vpn"]["zapret2"] = {
             "queue": int(zapret_queue), "rules": zapret_rules == "1", "listener": zapret_listener == "1",
@@ -431,6 +446,18 @@ def main(args):
         explain(*values)
     elif mode == "snapshot":
         snapshot(*values)
+    elif mode == "probe-isp":
+        data = isp.request(*values)
+        if any(route["checking"] or not route["checks"] for route in data):
+            raise ValueError("Проверка ISP уже выполняется")
+        for route in data:
+            check = route["checks"][0]
+            result = f'{check["ip"]} · {check["ms"]} мс' if check["ip"] else "Ошибка проверки HTTPS"
+            label = f'ISP #{route["number"]}'
+            if route["name"] != label:
+                label += ' · ' + route["name"]
+            print(f'{label} · {result}')
+        return int(any(not row["checks"][0]["ip"] for row in data))
     elif mode == "watch":
         interface, seconds, path, session = values
         return watch(interface, int(seconds), Path(path), session)

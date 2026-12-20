@@ -135,6 +135,11 @@ h1 { margin: 0; font-size: clamp(29px, 4.5vw, 46px); line-height: 1.1; font-weig
   text-align: left;
   box-shadow: 0 3px 11px #10191e66;
 }
+.isp-picker { max-width: 46%; pointer-events: auto; }
+.isp-control { display: grid; gap: 8px; padding-block: 10px; color: var(--muted); }
+.topology-node[data-id^="isp-"] strong { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.topology-node[data-id^="isp-"] { grid-template-columns: minmax(0, 1fr); }
+.inspector-heading h2 { overflow-wrap: anywhere; }
 .node-selected { border-color: var(--accent); background: #203643; box-shadow: 0 0 0 3px #82e2c618; }
 .node-role { display: flex; align-items: center; gap: 7px; color: var(--muted); font-size: 11px; font-weight: 620; }
 .node-role:has(.zapret-badge) { flex-wrap: wrap; gap: 4px; }
@@ -256,7 +261,10 @@ h1 { margin: 0; font-size: clamp(29px, 4.5vw, 46px); line-height: 1.1; font-weig
 .config-forced summary { color: var(--accent); cursor: pointer; }
 .config-forced label { margin-top: 8px; }
 .config-output { min-width: 0; }
+.config-form .draft-note { overflow-wrap: anywhere; }
 .config-output pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
   margin: 0;
   padding: 12px;
   overflow: auto;
@@ -283,6 +291,11 @@ h1 { margin: 0; font-size: clamp(29px, 4.5vw, 46px); line-height: 1.1; font-weig
   .app-section { display: none; }
   main { padding-inline: 12px; padding-top: 21px; }
   .canvas { height: 478px; }
+  .canvas.has-isp { height: 724px; }
+  .canvas.has-isp > .vue-flow { inset-block: 68px 90px; }
+  .has-isp .topology-node[data-id^="isp-"] { width: 104px; }
+  .has-isp .node-location { overflow-wrap: anywhere; }
+  .has-isp .health-chip { max-width: 50%; }
   .topology-node { width: 104px; padding: 7px; min-height: 96px; }
   .topology-node[data-id="client"], .topology-node[data-id="gateway"] { width: 160px; }
   .node-role, .node-status, .node-location { font-size: 11px; }

@@ -58,7 +58,7 @@ def build_server(args=None):
     parser.add_argument("--config", type=Path, help="конфиг APM")
     parser.add_argument("--port", type=int, default=4174)
     parser.add_argument("--apply-token-file", type=Path, help="пароль панели для применения конфигов и управления устройствами")
-    parser.add_argument("--monitor", action="store_true", help="проверять исходящий VPN каждую минуту")
+    parser.add_argument("--monitor", action="store_true", help="проверять исходящий VPN и ISP каждую минуту")
     options = parser.parse_args(args)
     dist = UI_ROOT / "dist"
     index = dist / "index.html"
@@ -170,7 +170,14 @@ def build_server(args=None):
                 return
             if self.path == "/api/diagnostics":
                 try:
-                    monitor.measure()
+                    if "isp" in payload:
+                        number = payload["isp"]
+                        if type(number) is not int or not 1 <= number <= 32:
+                            self.send_error(400)
+                            return
+                        monitor.measure_isp(number)
+                    else:
+                        monitor.measure()
                     self.respond_json(200, {"ok": True})
                 except ApplyError as error:
                     self.respond_json(409, {"message": str(error)})

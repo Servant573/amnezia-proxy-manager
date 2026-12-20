@@ -3,11 +3,13 @@ import { ref } from 'vue'
 import { readProfile } from './profile'
 import type { DraftLink, LinkSettings, Protocol } from './draft'
 
-const props = defineProps<{ link: DraftLink; protocols: Protocol[] }>()
+const props = defineProps<{ link: DraftLink; isp: boolean; protocols: Protocol[] }>()
 const emit = defineEmits<{ save: [settings: LinkSettings]; remove: [] }>()
 const protocol = ref(props.link.protocol)
 const host = ref(props.link.host)
 const port = ref<number | ''>(props.link.port ?? '')
+const ispCidrs = ref(props.link.ispCidrs ?? '')
+const ispAuth = ref(props.link.ispAuth ?? false)
 const mtuMode = ref(props.link.mtu === null ? 'auto' : 'manual')
 const mtu = ref<number | ''>(props.link.mtu ?? '')
 const profileMtu = ref(props.link.profileMtu)
@@ -40,6 +42,7 @@ function save() {
   if (readingProfile.value) return
   emit('save', {
     protocol: protocol.value,
+    ...(props.isp ? { ispCidrs: ispCidrs.value.trim(), ispAuth: ispAuth.value } : {}),
     host: host.value.trim(),
     port: port.value === '' ? null : port.value,
     mtu: protocol.value === 'AmneziaWG' && mtuMode.value === 'manual' && mtu.value !== '' ? mtu.value : null,
@@ -60,13 +63,22 @@ function save() {
       </select>
     </label>
     <label>
-      Адрес назначения
-      <input v-model.trim="host" type="text" pattern="[A-Za-z0-9._:\-]+" placeholder="Домен или IP" maxlength="253">
+      {{ isp ? 'Адрес ISP-прокси' : 'Адрес назначения' }}
+      <input v-model.trim="host" :required="isp" type="text" pattern="[A-Za-z0-9._:\-]+" placeholder="Домен или IP" maxlength="253">
     </label>
     <label>
       Порт
-      <input v-model="port" type="number" min="1" max="65535" step="1">
+      <input v-model="port" :required="isp" type="number" min="1" max="65535" step="1">
     </label>
+    <template v-if="isp">
+      <label>
+        Через этот прокси · IPv4 или CIDR
+        <textarea v-model="ispCidrs" rows="4" required maxlength="16384" placeholder="203.0.113.10, 198.51.100.0/24" />
+      </label>
+      <label><span><input v-model="ispAuth" class="inline-checkbox" type="checkbox"> Нужны логин и пароль</span></label>
+      <p v-if="ispAuth" class="draft-note">Введите их в окне «Конфиг APM». В черновике они не сохраняются.</p>
+      <p class="draft-note">Только TCP. Остальные протоколы и соединения при отказе прокси блокируются. Принудительный VPN имеет приоритет.</p>
+    </template>
     <template v-if="protocol === 'AmneziaWG'">
       <template v-if="link.source === 'gateway'">
         <label><span><input v-model="zapret2" class="inline-checkbox" type="checkbox"> Профиль zapret2 для туннеля</span></label>

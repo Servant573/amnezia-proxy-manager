@@ -100,7 +100,13 @@ function addNode(event: Event) {
   } while (nodes.value.some(node => Math.abs(node.position.x - position.x) < 198 && Math.abs(node.position.y - position.y) < 114))
 
   const id = crypto.randomUUID()
-  nodes.value = [...nodes.value, flowNode({ id, kind, title: nodeKinds[kind], position })]
+  let name: string = nodeKinds[kind]
+  if (kind === 'isp-proxy') {
+    let n = 1
+    while (nodes.value.some(node => node.data.title === name + ' ' + n)) n++
+    name += ' ' + n
+  }
+  nodes.value = [...nodes.value, flowNode({ id, kind, title: name, position })]
   activeId.value = id
   persist()
   void nextTick(() => fitView(fitOptions))
@@ -215,6 +221,7 @@ function removeLink(link: DraftLink) {
       <DraftLinkSettings
         v-if="selectedLink" :key="selectedLink.id" :link="selectedLink"
         :protocols="availableProtocols(selectedLink.source, selectedLink.target)"
+        :isp="selectedLink.source === 'gateway' && nodes.some(n => n.id === selectedLink?.target && n.data.kind === 'isp-proxy')"
         @save="saveLink(selectedLink.id, $event)" @remove="removeLink(selectedLink)"
       />
       <template v-else-if="selectedNode">

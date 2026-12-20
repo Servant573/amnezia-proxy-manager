@@ -1,9 +1,12 @@
 import type { DraftLink, GatewaySettings, TopologyDraft } from './draft'
 
+type IspRoute = { link: DraftLink; title: string }
+
 export function inspectGateway(draft: TopologyDraft, settings: GatewaySettings) {
   const problems: string[] = []
   const nodes = new Map(draft.nodes.map(node => [node.id, node]))
   const connected = new Set<string>()
+  const isp: IspRoute[] = []
   const tunnels: DraftLink[] = []
   for (const link of draft.links) {
     const source = nodes.get(link.source)
@@ -12,6 +15,12 @@ export function inspectGateway(draft: TopologyDraft, settings: GatewaySettings) 
     if (target) connected.add(target.id)
     if (source?.kind === 'gateway' && (target?.kind === 'vps' || target?.kind === 'external-vpn') && link.protocol === 'AmneziaWG') {
       tunnels.push(link)
+    } else if (source?.kind === 'gateway' && target?.kind === 'isp-proxy'
+        && (link.protocol === 'HTTP' || link.protocol === 'SOCKS5')) {
+      isp.push({ link, title: target.title })
+      if (!link.host || !link.port || !link.ispCidrs?.trim()) {
+        problems.push('Укажите адрес прокси, порт и список IPv4/CIDR на связи с «' + target.title + '».')
+      }
     } else if (source?.kind !== 'client' || target?.kind !== 'gateway' || link.protocol !== 'AmneziaWG') {
       problems.push('Связь «' + (source?.title ?? link.source) + ' → ' + (target?.title ?? link.target)
         + '» (' + link.protocol + ') нельзя включить в конфиг шлюза.')
@@ -28,10 +37,12 @@ export function inspectGateway(draft: TopologyDraft, settings: GatewaySettings) 
   if (settings.match !== settings.fallback && !settings.cidrs.trim() && !settings.urls.trim()) {
     problems.push('Для разных действий укажите назначения обычного списка или URL его источника.')
   }
-  return { problems, usesTunnel, tunnel: tunnels.length === 1 ? tunnels[0] : undefined }
+  if (isp.length > 32) problems.push('Шлюз поддерживает до 32 ISP-прокси.')
+  return { isp, problems, usesTunnel, tunnel: tunnels.length === 1 ? tunnels[0] : undefined }
 }
 
-export function renderGatewayConfig(settings: GatewaySettings, usesTunnel: boolean, link: DraftLink | undefined, profile: string) {
+export function renderGatewayConfig(settings: GatewaySettings, usesTunnel: boolean, link: DraftLink | undefined, profile: string,
+    isp: IspRoute[], credentials?: { user: string; password: string }[]) {
   const rows = [
     '# APM · конфиг входного шлюза',
     'GATEWAY_ON=on',
@@ -50,6 +61,15 @@ export function renderGatewayConfig(settings: GatewaySettings, usesTunnel: boole
   for (const [key, value] of Object.entries(lists)) {
     const normalized = value.trim().replace(/\s+/g, ' ')
     if (normalized) rows.push(key + '="' + normalized + '"')
+  }
+  if (isp.length) {
+    const routes = isp.map(({ link, title }, i) => ({
+      name: title,
+      protocol: link.protocol, host: link.host, port: link.port,
+      cidrs: link.ispCidrs?.trim().replace(/\s+/g, ' '),
+      ...(link.ispAuth ? credentials?.[i] ?? { user: '••••', password: '••••' } : {}),
+    }))
+    rows.push('GATEWAY_ISP_ROUTES=' + JSON.stringify(routes))
   }
   if (usesTunnel) {
     rows.push('', 'WG_INTERFACE="' + settings.tunnel.trim() + '"')

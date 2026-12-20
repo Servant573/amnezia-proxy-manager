@@ -8,6 +8,10 @@ session_write() {
     local tmp key version=1 keys="$SESSION_KEYS"
     if (( ${GATEWAY_ON:-0} )); then version=2; keys+=" $GATEWAY_SESSION_KEYS"; fi
     if [[ -n "${GATEWAY_ZAPRET2_QUEUE:-}" ]]; then version=3; keys+=" GATEWAY_ZAPRET2_QUEUE"; fi
+    if (( ${ISP_COUNT:-0} )); then
+        version=4
+        keys="$SESSION_KEYS $GATEWAY_SESSION_KEYS GATEWAY_ZAPRET2_QUEUE ISP_COUNT ISP_PORT"
+    fi
     SESSION_PHASE=${1:-starting}
     SESSION_ID=${SESSION_ID:-$(cat /proc/sys/kernel/random/uuid)}
     tmp=$(mktemp "$RUNTIME_DIR/session.XXXXXX") || return 1
@@ -27,7 +31,7 @@ session_load() {
     while IFS= read -r line || [[ -n "$line" ]]; do
         [[ "$line" == *=* && "$line" != *[[:cntrl:]]* ]] || return 1
         key=${line%%=*}; value=${line#*=}
-        [[ " version $SESSION_KEYS $GATEWAY_SESSION_KEYS GATEWAY_ZAPRET2_QUEUE " == *" $key "* && -z "${values[$key]+set}" ]] || return 1
+        [[ " version $SESSION_KEYS $GATEWAY_SESSION_KEYS GATEWAY_ZAPRET2_QUEUE ISP_COUNT ISP_PORT " == *" $key "* && -z "${values[$key]+set}" ]] || return 1
         values[$key]=$value
     done < "$SESSION_FILE"
     case "${values[version]:-}" in
@@ -36,6 +40,13 @@ session_load() {
         3)
             gateway=1; keys+=" $GATEWAY_SESSION_KEYS GATEWAY_ZAPRET2_QUEUE"
             [[ "${values[VPN_ON]:-}" == 1 ]] && is_uint_between "${values[GATEWAY_ZAPRET2_QUEUE]:-}" 0 65535 || return 1
+            ;;
+        4)
+            gateway=1; keys+=" $GATEWAY_SESSION_KEYS GATEWAY_ZAPRET2_QUEUE ISP_COUNT ISP_PORT"
+            is_uint_between "${values[ISP_COUNT]:-}" 1 32 && is_uint_between "${values[ISP_PORT]:-}" 1 65535 || return 1
+            if [[ -n "${values[GATEWAY_ZAPRET2_QUEUE]:-}" ]]; then
+                [[ "${values[VPN_ON]:-}" == 1 ]] && is_uint_between "${values[GATEWAY_ZAPRET2_QUEUE]}" 0 65535 || return 1
+            fi
             ;;
         *) return 1 ;;
     esac

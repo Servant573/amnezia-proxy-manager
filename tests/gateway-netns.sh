@@ -111,7 +111,7 @@ table ip exit_nat {
 }
 EOF
 openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=dns.google \
-    -addext subjectAltName=DNS:dns.google -keyout "$work/probe.key" -out "$work/probe.crt" >/dev/null 2>&1
+    -addext subjectAltName=DNS:dns.google,DNS:api.ipify.org -keyout "$work/probe.key" -out "$work/probe.crt" >/dev/null 2>&1
 nsenter --net="/proc/$service_node/ns/net" python3 - "$work" <<'PY' &
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
@@ -220,9 +220,103 @@ blocked() {
     fi
 }
 
-write_config direct tunnel 203.0.113.8/29 203.0.113.11/32
+write_config direct direct 203.0.113.10 203.0.113.11
 apm gateway firewall | at "$gateway" nft -f -
 blocked 10
+# Transparent ISP connections must never fall back to the reachable direct path.
+nsenter --net="/proc/$service_node/ns/net" python3 - "$work" <<'PY' &
+import ssl
+import sys
+from socketserver import ThreadingTCPServer, StreamRequestHandler
+from threading import Thread
+
+tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+tls.load_cert_chain(sys.argv[1] + '/probe.crt', sys.argv[1] + '/probe.key')
+
+class Proxy(StreamRequestHandler):
+    def handle(self):
+        read = self.rfile.read
+        if self.server.server_address[1] == 8080:
+            line = self.rfile.readline()
+            probe = line == b"CONNECT api.ipify.org:443 HTTP/1.1\r\n"
+            target = b"api.ipify.org:443" if probe else b"203.0.113.10:8000"
+            assert line == b"CONNECT " + target + b" HTTP/1.1\r\n"
+            assert self.rfile.readline() == b"Host: " + target + b"\r\n"
+            assert self.rfile.readline() == b"Proxy-Authorization: Basic dTpw\r\n"
+            assert self.rfile.readline() == b"\r\n"
+            self.wfile.write(b"HTTP/1.1 200 OK\r\n\r\n")
+        else:
+            assert read(3) == bytes([5,1,0])
+            self.wfile.write(bytes([5,0]))
+            header = read(4)
+            probe = header == bytes([5,1,0,3])
+            if probe:
+                assert read(16) == bytes([13]) + b"api.ipify.org" + bytes([1,187])
+            else:
+                assert header + read(6) == bytes([5,1,0,1,203,0,113,20,31,64])
+            self.wfile.write(bytes([5,0,0,1,0,0,0,0,0,0]))
+        if probe:
+            with tls.wrap_socket(self.request, server_side=True) as conn:
+                assert conn.recv(4096).startswith(b"GET / HTTP/")
+                ip = b"192.0.2.11" if self.server.server_address[1] == 8080 else b"192.0.2.12"
+                conn.sendall(b"HTTP/1.0 200 OK\r\n\r\n" + ip)
+            return
+        assert self.rfile.readline().startswith(b"GET ")
+        while self.rfile.readline() not in (b"", b"\r\n"):
+            pass
+        self.wfile.write(b"HTTP/1.0 200 OK\r\n\r\nISP-%d" % self.server.server_address[1])
+
+http = ThreadingTCPServer(("192.0.2.2", 8080), Proxy)
+Thread(target=http.serve_forever, daemon=True).start()
+ThreadingTCPServer(("192.0.2.2", 1080), Proxy).serve_forever()
+PY
+isp=$!
+nodes+=("$isp")
+cat >> "$AMNEZIA_PROXY_CONFIG" <<'EOF'
+GATEWAY_ISP_ROUTES=[{"name":"ISP Test","protocol":"HTTP","host":"192.0.2.2","port":8080,"user":"u","password":"p","cidrs":"203.0.113.10/31"},{"protocol":"SOCKS5","host":"192.0.2.2","port":1080,"cidrs":"203.0.113.20"}]
+EOF
+SSL_CERT_FILE="$work/probe.crt" start_gateway
+apm gateway snapshot | python3 -c 'import json,sys;s=json.load(sys.stdin);assert s["policy"]["verified"] and s["policy"]["ispCount"]==2 and "password" not in str(s)'
+apm gateway explain 203.0.113.10 | grep -F 'ISP #1'
+apm gateway explain 203.0.113.20 | grep -F 'ISP #2'
+expect_exit 10 ISP-8080
+expect_exit 20 ISP-1080
+apm gateway snapshot > "$work/pre-isp.json"
+apm gateway probe-isp all
+apm gateway snapshot | python3 -c '
+import json,sys
+before = json.load(open(sys.argv[1]))["isp"]
+after = json.load(sys.stdin)["isp"]
+assert after[0]["name"] == "ISP Test"
+for n, (old, route) in enumerate(zip(before, after), 1):
+    assert route["connected"] == 1 and route["active"] == 0 and not route["failed"]
+    assert route["rx"] == old["rx"] > 0 and route["tx"] == old["tx"] > 0
+    assert route["checks"][0]["ip"] == f"192.0.2.1{n}"
+' "$work/pre-isp.json"
+expect_exit 11 198.51.100.1
+if datagram 10 2>/dev/null; then echo 'ISP UDP leak'; exit 1; fi
+kill "$isp"
+wait "$isp" || true
+blocked 10
+blocked 20
+if apm gateway probe-isp 1; then exit 1; else [[ $? == 1 ]]; fi
+apm gateway snapshot | python3 -c '
+import json,sys
+a,b=json.load(sys.stdin)["isp"]
+assert a["failed"] == b["failed"] == 1
+assert a["checks"][0]["ip"] is None and a["checks"][1]["ip"] == "192.0.2.11"
+assert len(b["checks"]) == 1 and b["checks"][0]["ip"] == "192.0.2.12"
+'
+expect_exit 11 198.51.100.1
+at "$gateway" nft flush chain inet apm_gateway isp_nat
+blocked 10
+apm gateway snapshot | python3 -c 'import json,sys; assert not json.load(sys.stdin)["policy"]["verified"]'
+apm stop
+wait "$manager" || true
+manager=
+blocked 10
+echo 'OK: two ISP routes, HTTP auth, SOCKS5, forced VPN and closed fallback'
+write_config direct tunnel 203.0.113.8/29 203.0.113.11/32
 start_gateway
 # Issue a second profile on the running gateway, then use its actual credentials.
 cat > "$work/awg-in.conf" <<EOF

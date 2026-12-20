@@ -24,6 +24,8 @@ export type LinkSettings = {
   port: number | null
   mtu: number | null
   profileMtu: number | null
+  ispCidrs?: string
+  ispAuth?: boolean
   zapret2Queue?: number | null
 }
 

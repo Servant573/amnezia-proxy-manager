@@ -243,6 +243,7 @@ run_manager() {
     local active_index
     while true; do
         sleep 1
+        if [[ -n "${ISP_PID:-}" && "$ISP_PID" != "${ISP_RELAY_PID:-}" ]]; then die 'Остановлен перенаправитель ISP'; fi
         if (( PROXY_ON )); then is_proxy_ready || die "Потерян активный proxy"; fi
         if (( VPN_ON && ! GATEWAY_ON )); then
             active_index=$(interface_index "$WG_INTERFACE" 2>/dev/null) || die "Потерян собственный VPN"
