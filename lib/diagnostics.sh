@@ -13,7 +13,11 @@ do_diagnose() {
         echo 'Использование: apm diagnose [--watch [секунды, 1–300]]' >&2
         return 2
     fi
-    diagnose_runtime diagnose || return "$?"
+    # Exit 1 is reserved for completed watch windows with failed probes.
+    diagnose_runtime diagnose || {
+        [[ $? == 3 ]] && return 3
+        return 2
+    }
     if (( ! GATEWAY_ON || ! VPN_ON )); then
         echo 'Для --watch нужен активный шлюз с исходящим VPN' >&2
         return 2

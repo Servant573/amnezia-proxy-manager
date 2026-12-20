@@ -14,10 +14,77 @@ from unittest.mock import Mock, patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ui"))
 import gateway_apply as apply
 import serve
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
+import gateway_diagnostics as diagnostics
 
 
 OLD = b"GATEWAY_ON=on\nGATEWAY_DEFAULT_ACTION=block\n"
 NEW = b"GATEWAY_ON=on\nGATEWAY_DEFAULT_ACTION=direct\n"
+
+
+class QualityTests(unittest.TestCase):
+    def test_rates_handle_resets_and_replaced_interfaces(self):
+        before = dict(index=2, up=True, rx=200, tx=100)
+        after = dict(index=2, up=True, rx=800, tx=0)
+        self.assertEqual(diagnostics.rates(before, after, 3), {"rxBps": 200})
+        self.assertEqual(diagnostics.rates(before, dict(after, index=3), 3), {})
+        self.assertEqual(diagnostics.rates(before, after, 0), {})
+
+    def test_ping_permission_failure_is_not_loss(self):
+        with patch.object(diagnostics.socket, "socket", side_effect=PermissionError()):
+            reply = diagnostics.echo("awg-out", 1, 84)
+        q = diagnostics.summarize([dict(echo=reply, df=reply)], 1280)
+        self.assertEqual((q["lost"], q["sent"], q["mtuStatus"]), (0, 0, "unknown"))
+
+    def test_small_echo_and_full_size_are_independent(self):
+        points = [{"echo": 42, "df": "timeout"}, {"echo": "timeout", "df": "timeout"},
+                  {"echo": None, "df": None}]
+        q = diagnostics.summarize(points, 1280)
+        self.assertEqual((q["lost"], q["sent"], q["rttMs"], q["mtuStatus"]), (1, 2, 42, "unknown"))
+        self.assertEqual(diagnostics.summarize(points + [points[0]], 1280)["mtuStatus"], "no-reply")
+        self.assertEqual(diagnostics.summarize([{"echo": None, "df": "too-large"}], 1420)["mtuStatus"], "too-large")
+
+    def test_snapshot_uses_only_public_fields_and_supports_old_history(self):
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "history.json"
+            record = dict(interface="awg-out", start=1, end=2, session="old", checks={})
+            diagnostics.write_history(path, record)
+            record["quality"] = dict(mtu=1280, samples=[dict(at=1, echo=5, df=7, key="secret")])
+            diagnostics.write_history(path, record)
+            history = diagnostics.snapshot_history(path, "awg-out", "now")
+            self.assertNotIn("secret", json.dumps(history))
+            self.assertEqual(history[0]["quality"]["mtuStatus"], "confirmed")
+            self.assertFalse(history[0]["currentSession"])
+            self.assertIsNone(history[1]["quality"])
+
+    def test_record_transitions_once_and_hide_config(self):
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "config"
+            apply.atomic_write(path, OLD)
+            monitor = serve.Monitor(["apm"], apply.GatewayApply(path), False)
+            state = dict(phase="ready", observedAt=1, policy=dict(verified=True),
+                         vpn=dict(interface="awg-out", routeVerified=True))
+            monitor.observe(state)
+            apply.atomic_write(path, NEW)
+            state["observedAt"] = 2
+            state["vpn"]["routeVerified"] = False
+            monitor.observe(state)
+            monitor.observe(state)
+            events = state["monitor"]["events"]
+            self.assertEqual(len(events), 2)
+            self.assertTrue(any(event["warning"] for event in events))
+            self.assertNotIn(apply.config_hash(NEW), json.dumps(state))
+
+    def test_auto_measure_only_with_verified_route(self):
+        monitor = serve.Monitor(["apm"], None, True)
+        stop = threading.Event()
+        stop.wait = lambda seconds: stop.set()
+        for ready in (False, True):
+            stop.clear()
+            state = dict(phase="ready", vpn=dict(routeVerified=ready))
+            with patch.object(monitor, "snapshot", return_value=state), patch.object(monitor, "measure") as measure:
+                monitor.schedule(stop)
+                self.assertEqual(measure.call_count, int(ready))
 
 
 class DevicePanel(unittest.TestCase):
@@ -50,16 +117,31 @@ class DevicePanel(unittest.TestCase):
                         "Authorization": "Basic " + base64.b64encode(b"apm:" + token).decode()}
         return apply.GatewayApply(root / "config")
 
-    def request(self, method, headers, payload=None):
+    def request(self, method, headers, payload=None, path="/api/devices"):
         client = HTTPConnection("127.0.0.1", self.port, timeout=5)
         self.addCleanup(client.close)
-        client.request(method, "/api/devices", json.dumps(payload) if payload else None, headers)
+        client.request(method, path, json.dumps(payload) if payload else None, headers)
         return client.getresponse()
+
+    def test_probe_requires_auth_and_rejects_parallel_changes(self):
+        gateway = self.start_panel()
+        path = "/api/diagnostics"
+        with patch.object(serve.subprocess, "run") as run:
+            self.assertEqual(self.request("POST", {"Origin": self.headers["Origin"]}, {}, path).status, 401)
+            gateway.save({}, phase="awaiting")
+            self.assertEqual(self.request("POST", self.headers, {"seconds": 900}, path).status, 409)
+            run.assert_not_called()
+            gateway.save({}, phase="kept")
+            run.return_value.returncode = 1
+            response = self.request("POST", self.headers, {"seconds": 900}, path)
+            self.assertEqual(response.status, 200)
+            self.assertEqual(run.call_args.args[0][-3:], ["diagnose", "--watch", "12"])
 
     def test_no_device_access_without_panel_password(self):
         self.start_panel(False)
         self.assertEqual(json.load(self.request("GET", {})), {"enabled": False})
         self.assertEqual(self.request("POST", self.headers, {"action": "create"}).status, 404)
+        self.assertEqual(self.request("POST", self.headers, {"run": True}, "/api/diagnostics").status, 404)
 
     def test_authorization_and_trial_lock(self):
         gateway = self.start_panel()

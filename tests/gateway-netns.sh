@@ -60,6 +60,7 @@ new_node phone
 new_node gateway
 new_node exit_node
 new_node service_node
+at "$gateway" sysctl -qw 'net.ipv4.ping_group_range=0 0'
 pair "$phone" wifi 100.64.0.1/30 "$gateway" ingress 100.64.0.2/30
 pair "$gateway" transit 100.64.1.1/30 "$exit_node" uplink 100.64.1.2/30
 pair "$gateway" wan 192.0.2.1/24 "$service_node" from_gateway 192.0.2.2/24
@@ -348,6 +349,18 @@ grep -F 'Принудительный VPN: правило активно' <<< "$
 if apm gateway explain 2001:db8::1 >/dev/null 2>&1; then exit 1; fi
 
 SSL_CERT_FILE="$work/probe.crt" apm diagnose --watch 1 | grep -F 'DNS=OK  HTTPS=OK'
+# Large IPv4 probes disappear while small echoes and application requests succeed.
+at "$exit_node" nft -f - <<'EOF'
+table ip test_df {
+    chain forward {
+        type filter hook forward priority 0; policy accept;
+        iifname "awg-vps" ip daddr 1.1.1.1 ip protocol icmp ip length > 576 drop
+    }
+}
+EOF
+SSL_CERT_FILE="$work/probe.crt" apm diagnose --watch 5 | grep -F 'нет ответа на крупные пакеты'
+at "$exit_node" nft delete table ip test_df
+apm gateway snapshot | python3 -c 'import json, sys; q=json.load(sys.stdin)["vpn"]["history"][0]["quality"]; assert q["sent"]>=2 and not q["lost"] and q["mtuStatus"]=="no-reply"'
 at "$exit_node" nft -f - <<'EOF'
 table ip test_probes {
     chain forward {
@@ -390,6 +403,13 @@ vpn = snapshot["vpn"]
 assert vpn["routeVerified"] and vpn["handshake"] and vpn["link"]["mtu"] > 0
 record = vpn["history"][0]
 assert record["currentSession"]
+quality = record["quality"]
+assert quality["sent"] >= 2 and 0 < quality["lost"] < quality["sent"], quality
+assert quality["rttMs"] is not None and quality["mtuStatus"] == "confirmed", quality
+assert quality["samples"][0]["echo"] == "timeout"
+assert quality["samples"][0]["dnsMs"] is None
+assert quality["samples"][-1]["httpsMs"] is not None
+assert quality["samples"][-1]["rxBps"] > 0
 for probe in record["checks"].values():
     assert 0 < probe["ok"] < probe["total"]
     assert probe["incidents"][0]["recovered"] > probe["incidents"][0]["start"]

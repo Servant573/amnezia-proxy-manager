@@ -32,7 +32,7 @@ FILES['share/doc/LICENSE'] = 'LICENSE'
 FILES['share/doc/CHANGELOG.md'] = 'CHANGELOG.md'
 FILES['share/doc/config.example'] = 'config.example'
 PANEL_FILES = {f'lib/ui/{name}': f'ui/{name}' for name in (
-    'serve.py', 'gateway_apply.py', 'dist/index.html', 'dist/assets/panel.js', 'dist/assets/panel.css',
+    'serve.py', 'gateway_apply.py', 'monitor.py', 'dist/index.html', 'dist/assets/panel.js', 'dist/assets/panel.css',
 )}
 PANEL_FILES.update({'share/doc/ui/README.md': 'ui/README.md',
                     'share/doc/ui/THIRD_PARTY_LICENSES.md': 'ui/dist/THIRD_PARTY_LICENSES.md'})

@@ -55,7 +55,7 @@ apm ${VERSION}
   status      Показать состояние менеджера и настроенных компонентов
   test        Проверить доступность upstream-прокси
   diagnose    Проверить MTU, маршруты, handshake, HTTP и SOCKS
-  diagnose --watch [секунды]  Замерить DNS и HTTPS через исходящий VPN шлюза
+  diagnose --watch [секунды]  Замерить RTT, ICMP, MTU, DNS и HTTPS через VPN шлюза
   logs        Следить за логами менеджера и 3proxy в реальном времени
   run [--gui]  Запустить команду в изолированном sandbox (netns + bwrap);
                --gui пробрасывает дисплей/сессию/GPU для GUI-приложений
@@ -72,7 +72,7 @@ apm ${VERSION}
   gateway explain <IPv4>  Показать действие активной политики для назначения
   gateway history  Показать недавние замеры исходящего VPN
   gateway snapshot  Вывести состояние и замеры шлюза в JSON
-  ui [--port ПОРТ] [--apply-token-file ПУТЬ]  Запустить веб-панель шлюза
+  ui [--port ПОРТ] [--apply-token-file ПУТЬ] [--monitor]  Запустить веб-панель шлюза
   ui recover  Восстановить конфиг перед запуском шлюза после прерванного применения
   help        Показать эту справку
 

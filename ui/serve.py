@@ -9,6 +9,8 @@ from pathlib import Path
 import re
 import secrets
 import subprocess
+import threading
+from monitor import Monitor
 from tempfile import NamedTemporaryFile
 
 from gateway_apply import APM, PENDING, UI_ROOT, ApplyError, GatewayApply, config_hash, private_read
@@ -56,6 +58,7 @@ def build_server(args=None):
     parser.add_argument("--config", type=Path, help="конфиг APM")
     parser.add_argument("--port", type=int, default=4174)
     parser.add_argument("--apply-token-file", type=Path, help="пароль панели для применения конфигов и управления устройствами")
+    parser.add_argument("--monitor", action="store_true", help="проверять исходящий VPN каждую минуту")
     options = parser.parse_args(args)
     dist = UI_ROOT / "dist"
     index = dist / "index.html"
@@ -65,7 +68,6 @@ def build_server(args=None):
     if options.config:
         command.extend(["--config", str(options.config.resolve())])
     devices = [*command, "devices"]
-    command.extend(["gateway", "snapshot"])
     apply = None
     credentials = b""
     signing_key = secrets.token_bytes(32)
@@ -82,6 +84,8 @@ def build_server(args=None):
         except (ApplyError, OSError) as error:
             parser.error(str(error))
         credentials = b"Basic " + base64.b64encode(b"apm:" + token)
+
+    monitor = Monitor(command, apply, options.monitor)
 
     def ticket_for(data, revision):
         return hmac.digest(signing_key, (revision + config_hash(data)).encode(), "sha256").hex()
@@ -138,7 +142,7 @@ def build_server(args=None):
             if not self.authorized():
                 return
             if self.path != "/api/config/validate" and (
-                    apply is None or self.path not in {"/api/config/apply", "/api/config/decision", "/api/devices"}):
+                    apply is None or self.path not in {"/api/config/apply", "/api/config/decision", "/api/devices", "/api/diagnostics"}):
                 self.send_error(404)
                 return
             if self.headers.get_content_type() != "application/json":
@@ -163,6 +167,13 @@ def build_server(args=None):
                 return
             if not isinstance(payload, dict):
                 self.send_error(400)
+                return
+            if self.path == "/api/diagnostics":
+                try:
+                    monitor.measure()
+                    self.respond_json(200, {"ok": True})
+                except ApplyError as error:
+                    self.respond_json(409, {"message": str(error)})
                 return
             if self.path == "/api/devices":
                 if (payload.get("action") not in ("create", "adopt", "rename", "pause", "resume", "revoke")
@@ -235,8 +246,7 @@ def build_server(args=None):
                 return
             if self.path == "/api/gateway":
                 try:
-                    result = subprocess.run(command, capture_output=True, timeout=30, check=True)
-                    payload = json.loads(result.stdout)
+                    payload = monitor.snapshot()
                 except (OSError, ValueError, subprocess.SubprocessError) as error:
                     self.log_error("Ошибка gateway snapshot (%s)", type(error).__name__)
                     self.respond_json(503, {"error": "Не удалось получить состояние APM"})
@@ -257,16 +267,23 @@ def build_server(args=None):
             content_type = mimetypes.guess_type(path)[0] or "application/octet-stream"
             self.respond(200, content_type, path.read_bytes())
 
-    return ThreadingHTTPServer((LOOPBACK, options.port), Handler)
+    server = ThreadingHTTPServer((LOOPBACK, options.port), Handler)
+    server.monitor = monitor
+    return server
 
 
 def main():
     with build_server() as server:
         print(f"APM UI: http://{LOOPBACK}:{server.server_port}/", flush=True)
+        stop = threading.Event()
+        if server.monitor.automatic:
+            threading.Thread(target=server.monitor.schedule, args=(stop,), daemon=True).start()
         try:
             server.serve_forever()
         except KeyboardInterrupt:
             pass
+        finally:
+            stop.set()
 
 
 if __name__ == "__main__":

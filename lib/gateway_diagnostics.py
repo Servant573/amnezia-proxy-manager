@@ -1,10 +1,12 @@
 """Read the active gateway policy and measure its outbound VPN."""
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
+import errno
 import fcntl
 from http.client import HTTPException, HTTPResponse
 import ipaddress
 import json
+import math
 import os
 from pathlib import Path
 import socket
@@ -113,6 +115,76 @@ def sample(probe, *args):
         return str(error)
 
 
+def timed(probe, *args):
+    start = time.monotonic()
+    error = sample(probe, *args)
+    return error, round((time.monotonic() - start) * 1000, 2) if error is None else None
+
+
+def echo(interface, index, size):
+    """Linux ping socket. No raw socket or unbound fallback if ICMP isn't available."""
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM, socket.IPPROTO_ICMP) as sock:
+            bind_probe(sock, interface, index)
+            # IP_MTU_DISCOVER = 10, IP_PMTUDISC_DO = 2. Size includes both IPv4 and ICMP headers.
+            sock.setsockopt(socket.IPPROTO_IP, 10, 2)
+            sock.connect((DNS_ADDRESS, 0))
+            payload = os.urandom(size - 28)
+            request = struct.pack("!BBHHH", 8, 0, 0, 0, 1) + payload
+            start = time.monotonic()
+            sock.send(request)
+            try:
+                reply = sock.recv(size)
+            except TimeoutError:
+                return "timeout"
+            if reply[0:2] == bytes(2) and reply[8:] == payload:
+                return round((time.monotonic() - start) * 1000, 2)
+    except OSError as error:
+        if error.errno == errno.EMSGSIZE:
+            return "too-large"
+    return None
+
+
+def rates(before, after, duration):
+    if (not before or not after or not before["up"] or not after["up"] or duration <= 0
+            or before["index"] != after["index"]):
+        return {}
+    return {key + "Bps": round((after[key] - before[key]) / duration) for key in ("rx", "tx")
+            if before[key] is not None and after[key] is not None and after[key] >= before[key]}
+
+
+def summarize(points, mtu):
+    rtts = [p["echo"] for p in points if isinstance(p["echo"], (int, float))]
+    lost = sum(p["echo"] == "timeout" for p in points)
+    full = [p["df"] for p in points if p["df"] is not None]
+    status = "unknown"
+    if any(isinstance(v, (int, float)) for v in full):
+        status = "confirmed"
+    elif "too-large" in full:
+        status = "too-large"
+    elif sum(isinstance(p["echo"], (int, float)) and p["df"] == "timeout" for p in points) >= 2:
+        status = "no-reply"
+    return {"rttMs": round(sum(rtts) / len(rtts), 2) if rtts else None,
+            "sent": len(rtts) + lost, "lost": lost, "mtu": mtu, "mtuStatus": status,
+            "samples": points}
+
+
+def public_quality(quality):
+    if not quality:
+        return None
+    points = []
+    for row in quality["samples"][-100:]:
+        def value(key):
+            item = row.get(key)
+            if isinstance(item, (int, float)) and math.isfinite(item) and item >= 0:
+                return item
+            if key in ("echo", "df") and item in ("timeout", "too-large"):
+                return item
+            return None
+        points.append({k: value(k) for k in ("at", "dnsMs", "httpsMs", "echo", "df", "rxBps", "txBps")})
+    return summarize(points, int(quality["mtu"]) if quality.get("mtu") else None)
+
+
 def latest_handshake(interface):
     command = ["awg", "show", interface, "latest-handshakes"]
     if os.geteuid() != 0:
@@ -154,6 +226,7 @@ def snapshot_history(path, interface, session):
             {
                 "start": float(record["start"]),
                 "end": float(record["end"]),
+                "quality": public_quality(record.get("quality")),
                 "currentSession": bool(session and record.get("session") == session),
                 "checks": {
                     protocol: {
@@ -186,7 +259,7 @@ def snapshot_link(interface):
     except (OSError, subprocess.SubprocessError, ValueError):
         return None
     counters = link.get("stats64", link.get("stats", {}))
-    return {"up": "UP" in link["flags"], "mtu": link["mtu"],
+    return {"index": link.get("ifindex"), "up": "UP" in link["flags"], "mtu": link["mtu"],
             "rx": counters.get("rx", {}).get("bytes"), "tx": counters.get("tx", {}).get("bytes")}
 
 
@@ -234,6 +307,18 @@ def print_record(record):
         for incident in stats["incidents"]:
             recovery = utc(incident["recovered"]) if incident["recovered"] else "до конца проверки"
             print(f'    Сбой: {utc(incident["start"])} → {recovery}')
+    quality = record.get("quality")
+    if quality:
+        rtt = quality["rttMs"]
+        loss = f'{quality["lost"]}/{quality["sent"]}' if quality["sent"] else "нет данных"
+        mtu_status = {"confirmed": "подтверждён", "too-large": "слишком велик",
+                      "no-reply": "нет ответа на крупные пакеты", "unknown": "нет данных"}
+        print(f'  ICMP {DNS_ADDRESS}: RTT {str(rtt) + " мс" if rtt is not None else "нет данных"}, '
+              f'без ответа {loss}. MTU {quality["mtu"] or "?"} (DF): {mtu_status[quality["mtuStatus"]]}')
+        for name, key in (("RX", "rxBps"), ("TX", "txBps")):
+            values = [point[key] for point in quality["samples"] if point.get(key) is not None]
+            if values:
+                print(f"  {name} интерфейса, максимум за интервал: {max(values) * 8 / 1000:.2f} кбит/с")
     last = record["handshake"]
     print(f'  Последний handshake: {utc(last) if last else "неизвестен"}')
 
@@ -246,19 +331,27 @@ def watch(interface, seconds, path, session):
     checks = {name: {"ok": 0, "total": 0, "incidents": []} for name in ("DNS", "HTTPS")}
     print(f"Исходящий VPN {interface}: DNS {DNS_ADDRESS}, HTTPS {HTTPS_HOST}. "
           "Проверка с VPS №1.", flush=True)
-    with ThreadPoolExecutor(max_workers=2) as pool:
+    previous = snapshot_link(interface)
+    mtu = previous["mtu"] if previous else None
+    points = []
+    with ThreadPoolExecutor(max_workers=4) as pool:
         start = time.time()
-        deadline = time.monotonic() + seconds
+        last_tick = time.monotonic()
+        deadline = last_tick + seconds
         while time.monotonic() < deadline:
             next_sample = time.monotonic() + 3
             stamp = time.time()
             probes = {
-                "DNS": pool.submit(sample, dns_probe, interface, index),
-                "HTTPS": pool.submit(sample, https_probe, interface, index, context),
+                "DNS": pool.submit(timed, dns_probe, interface, index),
+                "HTTPS": pool.submit(timed, https_probe, interface, index, context),
             }
+            small = pool.submit(echo, interface, index, 84)
+            large = pool.submit(echo, interface, index, mtu) if mtu and 576 <= mtu <= 9000 else None
+            point = {"at": stamp}
             results = []
             for protocol, probe in probes.items():
-                error = probe.result()
+                error, elapsed = probe.result()
+                point[protocol.lower() + "Ms"] = elapsed
                 stats = checks[protocol]
                 stats["total"] += 1
                 incidents = stats["incidents"]
@@ -270,9 +363,24 @@ def watch(interface, seconds, path, session):
                 elif not active:
                     incidents.append({"start": stamp, "recovered": None})
                 results.append(f"{protocol}={'OK' if error is None else error}")
+            point["echo"] = small.result()
+            point["df"] = large.result() if large else None
+            echo_ms = point["echo"]
+            results.append("RTT=" + (str(echo_ms) + " мс" if isinstance(echo_ms, (int, float))
+                                     else "таймаут" if echo_ms == "timeout" else "н/д"))
+            for protocol in ("DNS", "HTTPS"):
+                duration = point[protocol.lower() + "Ms"]
+                if duration is not None:
+                    results.append(f"{protocol} {duration} мс")
             print(f"{utc(stamp)}  " + "  ".join(results), flush=True)
             time.sleep(max(0, min(deadline, next_sample) - time.monotonic()))
-    record = {"start": start, "end": time.time(), "interface": interface, "session": session,
+            current = snapshot_link(interface)
+            tick = time.monotonic()
+            if current and current["index"] == index:
+                point.update(rates(previous, current, tick - last_tick))
+            previous, last_tick = current, tick
+            points.append(point)
+    record = {"quality": summarize(points, mtu), "start": start, "end": time.time(), "interface": interface, "session": session,
               "checks": checks, "handshake": latest_handshake(interface)}
     write_history(path, record)
     print_record(record)

@@ -3,12 +3,13 @@ import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { Activity, ChevronDown, Clock3, Focus, Minus, Network, Plus } from '@lucide/vue'
 import { MarkerType, setupVueFlow, VueFlow } from '@xyflow/vue'
 import type { Edge, Node } from '@xyflow/vue'
+import QualityPanel from './QualityPanel.vue'
 import DevicesPanel from './DevicesPanel.vue'
 import DraftTopology from './DraftTopology.vue'
 import TopologyNode from './TopologyNode.vue'
 import { topology } from './demo'
 import type { GatewayNode, NodeId, Scenario, Section } from './demo'
-import { liveTopology, time } from './live'
+import { liveTopology, time, linkRates } from './live'
 import type { Snapshot } from './live'
 
 type FlowNode = Node<GatewayNode, 'gateway-node'>
@@ -24,6 +25,9 @@ const section = ref<Section>('checks')
 const compactQuery = window.matchMedia('(max-width: 700px)')
 const vertical = ref(compactQuery.matches)
 const { fitView, zoomIn, zoomOut } = setupVueFlow<FlowNode, Edge>()
+function edgeClass(id: NodeId) {
+  return details.value.find(node => node.id === id)?.tone === 'warn' ? 'edge-warn' : ''
+}
 const vpn = computed(() => details.value.find(node => node.id === 'vpn'))
 const headline = computed(() => {
   if (demoMode) return scenario.value === 'intermittent' ? 'Перебои исходящего VPN' : 'Связь стабильна'
@@ -61,8 +65,8 @@ function initialNodes(): FlowNode[] {
 
 const nodes = ref(initialNodes())
 const edges = computed<Edge[]>(() => [
-  { id: 'client-gateway', source: 'client', target: 'gateway' },
-  { id: 'gateway-direct', source: 'gateway', target: 'direct' },
+  { id: 'client-gateway', source: 'client', target: 'gateway', class: edgeClass('client') || edgeClass('gateway') },
+  { id: 'gateway-direct', source: 'gateway', target: 'direct', class: edgeClass('direct') },
   { id: 'gateway-vpn', source: 'gateway', target: 'vpn', class: vpn.value?.tone === 'warn' ? 'edge-warn' : vpn.value?.tone === 'ok' ? 'edge-vpn' : '' },
   { id: 'gateway-block', source: 'gateway', target: 'block', class: 'edge-block' },
 ])
@@ -90,19 +94,24 @@ function updateLayout(event: MediaQueryListEvent) {
 
 let timer: number | undefined
 let running = false
+let pollId = 0
 
 async function poll() {
+  const id = ++pollId
+  window.clearTimeout(timer)
   try {
     const response = await fetch('/api/gateway', { signal: AbortSignal.timeout(32_000) })
     if (!response.ok) throw new Error('Gateway API unavailable')
     const payload: Snapshot = await response.json()
     if (payload.version !== 1) throw new Error('Unsupported gateway snapshot')
+    if (pollId !== id) return
+    linkRates(payload, snapshot.value)
     snapshot.value = payload
     unavailable.value = false
   } catch {
-    unavailable.value = true
+    if (pollId === id) unavailable.value = true
   } finally {
-    if (running) timer = window.setTimeout(poll, 8000)
+    if (running && pollId === id) timer = window.setTimeout(poll, 8000)
   }
 }
 
@@ -212,5 +221,7 @@ onUnmounted(() => {
         </div>
       </aside>
     </div>
+    <QualityPanel v-if="mode === 'live' && (demoMode || snapshot?.vpn.interface)" :demo="demoMode" :scenario="scenario"
+      :snapshot="snapshot" :offline="unavailable" @refresh="poll" />
   </main>
 </template>
