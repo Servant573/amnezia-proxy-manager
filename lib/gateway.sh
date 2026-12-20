@@ -247,7 +247,7 @@ add rule inet apm_gateway zapret2_in $(gateway_zapret2_rule in "$peer" "$ENDPOIN
 EOF
 }
 
-gateway_zapret2_ready() {
+gateway_zapret2_rules_ready() {
     local table="$1" direction body expected port endpoint peer remote
     port=$(run_privileged awg show "$WG_INTERFACE" listen-port) || return 1
     endpoint=$(run_privileged awg show "$WG_INTERFACE" endpoints) || return 1
@@ -262,7 +262,6 @@ gateway_zapret2_ready() {
         expected+=$(gateway_zapret2_rule "$direction" "$peer" "$remote" "$port")
         [[ "${body//[[:space:]]/}" == "${expected//[[:space:]]/}" ]] || return 1
     done
-    gateway_zapret2_listener
 }
 
 gateway_forwarding_rules_active() {

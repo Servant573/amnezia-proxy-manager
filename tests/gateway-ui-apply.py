@@ -23,6 +23,15 @@ NEW = b"GATEWAY_ON=on\nGATEWAY_DEFAULT_ACTION=direct\n"
 
 
 class QualityTests(unittest.TestCase):
+    def test_zapret_requires_both_listener_and_rules(self):
+        for rules, listener in (("0", "1"), ("1", "0"), ("1", "1")):
+            with patch("builtins.print") as output:
+                diagnostics.snapshot("", "ready", "", "1", "0", "0", "", "", "", "direct", "block",
+                                     "0", rules, listener)
+            z = json.loads(output.call_args.args[0])["vpn"]["zapret2"]
+            self.assertEqual(z, dict(queue=0, listener=listener == "1", rules=rules == "1",
+                                     ready=rules == listener == "1"))
+
     def test_rates_handle_resets_and_replaced_interfaces(self):
         before = dict(index=2, up=True, rx=200, tx=100)
         after = dict(index=2, up=True, rx=800, tx=0)
@@ -30,8 +39,40 @@ class QualityTests(unittest.TestCase):
         self.assertEqual(diagnostics.rates(before, dict(after, index=3), 3), {})
         self.assertEqual(diagnostics.rates(before, after, 0), {})
 
+    def test_ping_fallback_uses_vpn_df_and_rtt(self):
+        output = b"rtt min/avg/max/mdev = 61.194/61.194/61.194/0.000 ms"
+        with patch.object(diagnostics.socket, "socket", side_effect=PermissionError()), \
+                patch.object(diagnostics.socket, "if_nametoindex", return_value=2), \
+                patch.object(diagnostics.subprocess, "run", return_value=Mock(returncode=0, stdout=output)) as run:
+            self.assertEqual(diagnostics.echo("awg-out", 2, 1376), 61.19)
+            self.assertEqual(run.call_args.args[0], ["ping", "-4", "-n", "-q", "-I", "awg-out",
+                                                    "-c", "1", "-W", "2", "-M", "do", "-s", "1348", "1.1.1.1"])
+            self.assertEqual(run.call_args.kwargs["env"]["LC_ALL"], "C")
+
+    def test_ping_fallback_rejects_replaced_interface(self):
+        with patch.object(diagnostics.socket, "if_nametoindex", side_effect=[3, 2, 3]), \
+                patch.object(diagnostics.subprocess, "run") as run:
+            self.assertIsNone(diagnostics.system_echo("awg-out", 2, 84))
+            run.assert_not_called()
+            self.assertIsNone(diagnostics.system_echo("awg-out", 2, 84))
+            run.assert_called_once()
+
+    def test_ping_fallback_errors(self):
+        with patch.object(diagnostics.socket, "if_nametoindex", return_value=2), \
+                patch.object(diagnostics.subprocess, "run") as run:
+            run.return_value = Mock(returncode=1, stdout=b"1 packets transmitted, 0 received, 100% packet loss", stderr=b"")
+            self.assertEqual(diagnostics.system_echo("awg-out", 2, 84), "timeout")
+            run.return_value = Mock(returncode=1, stdout=b"", stderr=b"ping: local error: message too long")
+            self.assertEqual(diagnostics.system_echo("awg-out", 2, 1376), "too-large")
+            run.return_value = Mock(returncode=2, stdout=b"", stderr=b"Operation not permitted")
+            self.assertIsNone(diagnostics.system_echo("awg-out", 2, 84))
+            run.side_effect = diagnostics.subprocess.TimeoutExpired("ping", 3)
+            self.assertIsNone(diagnostics.system_echo("awg-out", 2, 84))
+
     def test_ping_permission_failure_is_not_loss(self):
-        with patch.object(diagnostics.socket, "socket", side_effect=PermissionError()):
+        with patch.object(diagnostics.socket, "socket", side_effect=PermissionError()), \
+                patch.object(diagnostics.socket, "if_nametoindex", return_value=1), \
+                patch.object(diagnostics.subprocess, "run", side_effect=FileNotFoundError()):
             reply = diagnostics.echo("awg-out", 1, 84)
         q = diagnostics.summarize([dict(echo=reply, df=reply)], 1280)
         self.assertEqual((q["lost"], q["sent"], q["mtuStatus"]), (0, 0, "unknown"))

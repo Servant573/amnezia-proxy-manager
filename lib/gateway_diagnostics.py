@@ -9,6 +9,7 @@ import json
 import math
 import os
 from pathlib import Path
+import re
 import socket
 import ssl
 import struct
@@ -121,10 +122,39 @@ def timed(probe, *args):
     return error, round((time.monotonic() - start) * 1000, 2) if error is None else None
 
 
-def echo(interface, index, size):
-    """Linux ping socket. No raw socket or unbound fallback if ICMP isn't available."""
+def system_echo(interface, index, size):
+    """Use iputils only on the original device, with the same IPv4 DF payload."""
     try:
-        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM, socket.IPPROTO_ICMP) as sock:
+        # A numeric IPv4 argument to ping -I selects a source address instead of a device.
+        if socket.if_nametoindex(interface) != index or re.fullmatch(r"[0-9.]+", interface):
+            return None
+        result = subprocess.run(
+            ["ping", "-4", "-n", "-q", "-I", interface, "-c", "1", "-W", "2",
+             "-M", "do", "-s", str(size - 28), DNS_ADDRESS],
+            env={**os.environ, "LC_ALL": "C"}, capture_output=True, timeout=3)
+        if socket.if_nametoindex(interface) != index:
+            return None
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if result.returncode == 0:
+        match = re.search(rb"min/avg/max/[^ ]+ = [0-9.]+/([0-9]+(?:[.][0-9]+)?)/", result.stdout)
+        return round(float(match[1]), 2) if match else None
+    if b"message too long" in result.stderr.lower():
+        return "too-large"
+    if result.returncode == 1 and b"1 packets transmitted, 0 received, 100% packet loss" in result.stdout:
+        return "timeout"
+    return None
+
+
+def echo(interface, index, size):
+    try:
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM, socket.IPPROTO_ICMP)
+    except PermissionError:
+        return system_echo(interface, index, size)
+    except OSError:
+        return None
+    try:
+        with sock:
             bind_probe(sock, interface, index)
             # IP_MTU_DISCOVER = 10, IP_PMTUDISC_DO = 2. Size includes both IPv4 and ICMP headers.
             sock.setsockopt(socket.IPPROTO_IP, 10, 2)
@@ -259,12 +289,17 @@ def snapshot_link(interface):
     except (OSError, subprocess.SubprocessError, ValueError):
         return None
     counters = link.get("stats64", link.get("stats", {}))
-    return {"index": link.get("ifindex"), "up": "UP" in link["flags"], "mtu": link["mtu"],
-            "rx": counters.get("rx", {}).get("bytes"), "tx": counters.get("tx", {}).get("bytes")}
+    data = {"index": link.get("ifindex"), "up": "UP" in link["flags"], "mtu": link["mtu"]}
+    for direction in ("rx", "tx"):
+        stats = counters.get(direction, {})
+        data[direction] = stats.get("bytes")
+        for field in ("packets", "errors", "dropped"):
+            data[direction + field.capitalize()] = stats.get(field)
+    return data
 
 
 def snapshot(path, phase, session, policy, tunnel, route, ingress, wan, interface, match_action, default_action,
-             zapret_queue="", zapret_ready="0"):
+             zapret_queue="", zapret_rules="0", zapret_listener="0"):
     payload = {
         "version": 1,
         "observedAt": time.time(),
@@ -281,7 +316,10 @@ def snapshot(path, phase, session, policy, tunnel, route, ingress, wan, interfac
         },
     }
     if zapret_queue:
-        payload["vpn"]["zapret2"] = {"queue": int(zapret_queue), "ready": zapret_ready == "1"}
+        payload["vpn"]["zapret2"] = {
+            "queue": int(zapret_queue), "rules": zapret_rules == "1", "listener": zapret_listener == "1",
+            "ready": zapret_rules == zapret_listener == "1",
+        }
     print(json.dumps(payload, allow_nan=False))
 
 

@@ -8,6 +8,7 @@ export type GatewayNode = {
   id: NodeId
   title: string
   role: string
+  zapret?: { text: string; tone: Tone }
   location: string
   status: string
   tone: Tone
@@ -49,9 +50,11 @@ export function topology(scenario: Scenario): GatewayNode[] {
     },
     {
       id: 'vpn', title: 'Туннель VPN', role: 'VPN', location: 'VPS 1 → VPS 2',
+      zapret: { text: 'Вкл', tone: 'ok' },
       status: interrupted ? 'Были перебои' : 'Все пробы ответили', tone: interrupted ? 'warn' : 'ok',
       details: {
         checks: [
+          ['zapret2', 'Подключён · NFQUEUE 200', 'ok'],
           ['Последний handshake', '18:42:24 UTC', 'ok'],
           ['UDP DNS', interrupted ? '25 из 30 ответили' : '30 из 30 ответили', interrupted ? 'warn' : 'ok'],
           ['HTTPS', interrupted ? '25 из 30 ответили' : '30 из 30 ответили', interrupted ? 'warn' : 'ok'],

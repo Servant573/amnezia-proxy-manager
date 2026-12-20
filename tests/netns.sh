@@ -71,15 +71,15 @@ echo 'OK: kernel blocks underlay and replacement interface; permits VPN output'
         gateway_start_zapret2
         rules=$(nft -s -y -t list table inet apm_gateway)
         peers="$peer_a"
-        gateway_zapret2_ready "$rules"
+        gateway_zapret2_rules_ready "$rules"
         for peers in "" "$peer_b" "$peer_a"$'\n'"$peer_b" "$peer_b"$'\n'"$peer_a"; do
-            if gateway_zapret2_ready "$rules"; then echo 'Missing, wrong or multiple peers accepted'; exit 1; fi
+            if gateway_zapret2_rules_ready "$rules"; then echo 'Missing, wrong or multiple peers accepted'; exit 1; fi
         done
         peers="$peer_a"
-        if gateway_zapret2_ready "${rules/queue flags bypass to $GATEWAY_ZAPRET2_QUEUE /queue flags bypass to 201 }"; then
+        if gateway_zapret2_rules_ready "${rules/queue flags bypass to $GATEWAY_ZAPRET2_QUEUE /queue flags bypass to 201 }"; then
             echo 'Wrong NFQUEUE accepted with original comment'; exit 1
         fi
-        if gateway_zapret2_ready "${rules/udp dport 40001/udp dport 40002}"; then
+        if gateway_zapret2_rules_ready "${rules/udp dport 40001/udp dport 40002}"; then
             echo 'Wrong inbound port accepted'; exit 1
         fi
         nft delete table inet apm_gateway

@@ -1,6 +1,10 @@
 import type { DetailRow, GatewayNode } from './demo'
 
-type Link = { index: number; rxBps?: number; txBps?: number; up: boolean; mtu: number; rx: number | null; tx: number | null }
+type Link = {
+  rxPackets: number | null; txPackets: number | null
+  rxErrors: number | null; txErrors: number | null
+  rxDropped: number | null; txDropped: number | null
+  index: number; rxBps?: number; txBps?: number; up: boolean; mtu: number; rx: number | null; tx: number | null }
 type Connection = { interface: string | null; link: Link | null }
 type Probe = { ok: number; total: number; incidents: { start: number; recovered: number | null }[] }
 type Echo = number | 'timeout' | 'too-large' | null
@@ -29,7 +33,7 @@ export type Snapshot = {
     routeVerified: boolean
     handshake: number | null
     history: Measurement[] | null
-    zapret2?: { queue: number; ready: boolean }
+    zapret2?: { queue: number; ready: boolean; listener: boolean; rules: boolean }
   }
 }
 
@@ -68,7 +72,12 @@ export function linkRates(next: Snapshot, previous: Snapshot | null) {
 }
 
 function counters(link?: Link | null): DetailRow[] {
+  const pair = (rx?: number | null, tx?: number | null) =>
+    [rx, tx].map(value => value?.toLocaleString('ru') ?? '—').join(' / ')
   return [
+    ['Пакеты RX / TX', pair(link?.rxPackets, link?.txPackets)],
+    ['Ошибки RX / TX', pair(link?.rxErrors, link?.txErrors)],
+    ['Отброшено RX / TX', pair(link?.rxDropped, link?.txDropped)],
     ['Скорость RX', rate(link?.rxBps)], ['Скорость TX', rate(link?.txBps)],
     ['RX интерфейса', link?.rx == null ? unknown : `${link.rx.toLocaleString('ru-RU')} Б`],
     ['TX интерфейса', link?.tx == null ? unknown : `${link.tx.toLocaleString('ru-RU')} Б`],
@@ -90,6 +99,19 @@ export function liveTopology(snapshot: Snapshot | null): GatewayNode[] {
     : snapshot?.phase === 'starting' ? 'Запуск шлюза'
     : policy?.verified ? 'Правила подтверждены'
     : snapshot?.phase === 'ready' ? 'Правила не подтверждены' : unknown
+  const z = vpn?.zapret2
+  const zapret: GatewayNode['zapret'] = !vpn?.interface ? undefined
+    : !z ? { text: 'Выкл', tone: 'neutral' }
+    : snapshot?.phase !== 'ready' ? { text: 'Ожидание', tone: 'neutral' }
+    : z.ready ? { text: 'Вкл', tone: 'ok' } : { text: 'Сбой', tone: 'warn' }
+  const zapretChecks: DetailRow[] = []
+  if (vpn?.interface) {
+    zapretChecks.push(['zapret2', !z ? 'Не настроен' : `NFQUEUE ${z.queue}`, zapret?.tone])
+    if (z && snapshot?.phase === 'ready') {
+      zapretChecks.push(['Обработчик очереди', z.listener ? 'Подключён' : 'Не подтверждён', z.listener ? 'ok' : 'warn'],
+        ['Правила входа и выхода', z.rules ? 'Подтверждены' : 'Не подтверждены', z.rules ? 'ok' : 'warn'])
+    }
+  }
   const zapretWarning = snapshot?.phase === 'ready' && vpn?.zapret2?.ready === false
   const vpnStatus = snapshot?.phase === 'ready' && vpn?.interface && !vpn.routeVerified ? 'Маршрут не подтверждён'
     : zapretWarning ? 'Профиль zapret2 недоступен'
@@ -146,17 +168,19 @@ export function liveTopology(snapshot: Snapshot | null): GatewayNode[] {
     },
     {
       id: 'vpn', title: 'Туннель VPN', role: 'VPN', location: 'VPS 1 → VPS 2',
-      status: vpnStatus, tone: vpnWarning ? 'warn' : vpn?.routeVerified ? 'ok' : 'neutral',
+      zapret, status: vpnStatus, tone: vpnWarning ? 'warn' : vpn?.routeVerified ? 'ok' : 'neutral',
       details: {
         checks: [
+          ...zapretChecks, ['Интерфейс', linkStatus(vpn?.link)],
+          ['Маршрут VPN', vpn?.routeVerified ? 'Подтверждён' : 'Не подтверждён'],
           ['Последний handshake', time(vpn?.handshake)], ...probes,
-          ...(vpn?.zapret2 ? [['zapret2', vpn.zapret2.ready ? 'Очередь подключена' : 'Очередь или правила недоступны',
-            vpn.zapret2.ready ? 'ok' : 'warn'] as DetailRow] : []),
           ['Окончание замера', time(last?.end)],
           ['Сессия замера', last ? (last.currentSession ? 'Текущая' : 'Прошлая') : unknown],
         ],
-      settings: [['Интерфейс', vpn?.interface ?? unknown], ['MTU', vpn?.link ? String(vpn.link.mtu) : unknown],
-        ...(vpn?.zapret2 ? [['NFQUEUE zapret2', String(vpn.zapret2.queue)] as DetailRow] : [])],
+        settings: [['Протокол', 'AmneziaWG · UDP'], ['Интерфейс', vpn?.interface ?? unknown], ['MTU', vpn?.link ? String(vpn.link.mtu) : unknown],
+          ['zapret2', z ? `NFQUEUE ${z.queue} · UDP между VPS` : 'Не настроен'],
+          ['DNS и ICMP', '1.1.1.1'], ['HTTPS', 'dns.google · 8.8.8.8'],
+          ['Автозамер', snapshot?.monitor?.automatic ? '12 с каждую минуту' : 'Выключен']],
         events: events.length ? events : [['Журнал', vpn?.history === null ? 'История недоступна'
           : vpn?.history?.length ? 'Сбоев в сохранённых замерах нет' : 'Нет сохранённых замеров']],
         metrics: [...counters(vpn?.link), ['Средний RTT', last?.quality?.rttMs != null ? last.quality.rttMs + ' мс' : unknown],

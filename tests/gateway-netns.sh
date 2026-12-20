@@ -358,6 +358,17 @@ table ip test_df {
     }
 }
 EOF
+# Exercise iputils independently of the namespace's ping socket permissions.
+at "$gateway" python3 -B - "$project/lib" <<'PYTHON'
+import socket
+import sys
+sys.path.insert(0, sys.argv[1])
+from gateway_diagnostics import system_echo
+
+index = socket.if_nametoindex("awg-out")
+assert isinstance(system_echo("awg-out", index, 84), float)
+assert system_echo("awg-out", index, 1280) == "timeout"
+PYTHON
 SSL_CERT_FILE="$work/probe.crt" apm diagnose --watch 5 | grep -F 'нет ответа на крупные пакеты'
 at "$exit_node" nft delete table ip test_df
 apm gateway snapshot | python3 -c 'import json, sys; q=json.load(sys.stdin)["vpn"]["history"][0]["quality"]; assert q["sent"]>=2 and not q["lost"] and q["mtuStatus"]=="no-reply"'
