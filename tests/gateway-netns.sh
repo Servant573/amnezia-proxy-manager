@@ -184,7 +184,7 @@ start_gateway() {
     local attempt
     nsenter --net="/proc/$gateway/ns/net" "$project/apm" start > "$work/manager.log" 2>&1 &
     manager=$!
-    for ((attempt=0; attempt<100; attempt++)); do
+    for ((attempt=0; attempt<180; attempt++)); do
         if grep -Fq 'Система готова' "$work/manager.log"; then return 0; fi
         if ! kill -0 "$manager" 2>/dev/null; then break; fi
         sleep .1
@@ -223,6 +223,102 @@ blocked() {
 write_config direct direct 203.0.113.10 203.0.113.11
 apm gateway firewall | at "$gateway" nft -f -
 blocked 10
+# Adaptive MTU is selected before transit opens. Exercise a real DF black hole
+# behind the VPN exit, a filtered ICMP target and an unrestricted path.
+write_config direct tunnel
+echo WG_MTU=adaptive >> "$AMNEZIA_PROXY_CONFIG"
+for outcome in limited unverified confirmed; do
+    case "$outcome" in
+        limited) threshold=1300 ;;
+        unverified) threshold=0 ;;
+        confirmed) threshold=9000 ;;
+    esac
+    at "$exit_node" nft -f - <<EOF
+table ip mtu_test {
+    chain forward {
+        type filter hook forward priority 0; policy accept;
+        iifname "awg-vps" ip daddr 1.1.1.1 ip protocol icmp ip length > $threshold drop
+    }
+}
+EOF
+    start_gateway
+    apm gateway snapshot | python3 -c '
+import json, sys
+vpn = json.load(sys.stdin)["vpn"]
+result = vpn["mtuResult"]
+actual = vpn["link"]["mtu"]
+print("Adaptive MTU", result, actual)
+assert vpn["mtuMode"] == "adaptive" and result["status"] == sys.argv[1]
+assert (1284 <= actual <= 1300) if sys.argv[1] == "limited" else actual == result["limit"]
+' "$outcome"
+    expect_exit 20 198.51.100.1
+    apm stop
+    wait "$manager" || true
+    manager=
+    apm cleanup --check
+    at "$exit_node" nft delete table ip mtu_test
+done
+# Keep the same session through transient loss, degradation, recovery and
+# a smaller endpoint route. MTU changes must preserve real client forwarding.
+mtu_filter() {
+    at "$exit_node" nft -f - <<RULES
+flush chain ip background forward
+add rule ip background forward iifname "awg-vps" ip daddr 1.1.1.1 ip protocol icmp ip length > $1 counter drop
+RULES
+}
+mtu_actual() {
+    at "$gateway" ip -o link show dev awg-out | awk '{print $5}'
+}
+mtu_wait() {
+    local timeout=$((SECONDS + $1)) value
+    while (( SECONDS < timeout )); do
+        value=$(mtu_actual)
+        if (( value >= $2 && value <= $3 )); then echo "$SECONDS: mtu $value"; return 0; fi
+        sleep 1
+    done
+    cat "$work/manager.log" >&2
+    return 1
+}
+at "$exit_node" nft 'add table ip background; add chain ip background forward {type filter hook forward priority 0; policy accept;}'
+start_gateway
+mtu_wait 3 1420 1420
+mtu_filter 1300
+for ((i=0;i<25;i++)); do
+    if grep -Fq 'требуется повторная проверка' "$work/manager.log"; then break; fi
+    sleep 1
+done
+grep -F 'требуется повторная проверка' "$work/manager.log"
+mtu_filter 9000
+sleep 14
+[[ $(mtu_actual) == 1420 ]]
+mtu_filter 1300
+mtu_wait 40 1284 1300
+expect_exit 20 198.51.100.1
+mtu_filter 9000
+for ((i=0;i<50;i++)); do
+    [[ $(mtu_actual) -le 1300 ]]
+    sleep 1
+done
+mtu_wait 40 1420 1420
+sleep 3
+[[ $(mtu_actual) == 1420 ]]
+at "$gateway" ip link set transit mtu 1400
+mtu_wait 20 1320 1320
+expect_exit 20 198.51.100.1
+mtu_filter 0
+sleep 16
+grep -Fx 'MTU_RESULT=unverified:1320' "$work/runtime/session.state"
+[[ $(mtu_actual) == 1320 ]]
+expect_exit 20 198.51.100.1
+grep MTU "$work/manager.log"
+apm stop
+wait "$manager" || true
+manager=
+apm cleanup --check
+at "$exit_node" nft delete table ip background
+at "$gateway" ip link set transit mtu 1500
+echo 'OK: background MTU, transient loss, cooldown, recovery and network change'
+write_config direct direct 203.0.113.10 203.0.113.11
 # Transparent ISP connections must never fall back to the reachable direct path.
 nsenter --net="/proc/$service_node/ns/net" python3 - "$work" <<'PY' &
 import ssl
@@ -442,6 +538,36 @@ grep -q '^laptop ' "$work/remaining"
 if grep -q 'Планшет' "$work/remaining" "$work/awg-in.conf"; then exit 1; fi
 [[ $(at "$gateway" awg show awg-in peers | wc -l) == 2 ]]
 at "$phone" ip link del tablet
+# Import a real gateway link on a client with a smaller local uplink.
+(
+    export AMNEZIA_PROXY_RUNTIME_DIR="$work/client-runtime" AMNEZIA_PROXY_STATE_DIR="$work/client-state"
+    export AMNEZIA_PROXY_CACHE_DIR="$work/client-cache" AMNEZIA_PROXY_CONFIG="$work/client.conf"
+    at "$phone" sysctl -qw 'net.ipv4.ping_group_range=0 0'
+    at "$phone" ip link set wifi mtu 1400
+    client=
+    trap 'if [[ -n "$client" ]]; then kill "$client" 2>/dev/null || true; wait "$client" || true; fi' EXIT
+    for status in confirmed unrouted; do
+        routes=203.0.113.20
+        if [[ "$status" == confirmed ]]; then routes+=,1.1.1.1; fi
+        printf '%s\n' PROXY_ON=off WG_INTERFACE=laptop WG_MTU=adaptive "ALLOWED_IPS=$routes" \
+            "VPN_LINK=$(grep '^vpn://' "$work/laptop")" > "$AMNEZIA_PROXY_CONFIG"
+        nsenter --net="/proc/$phone/ns/net" "$project/apm" start > "$work/client.log" 2>&1 &
+        client=$!
+        for ((i=0;i<180;i++)); do
+            if grep -Fq 'Система готова' "$work/client.log"; then break; fi
+            kill -0 "$client" 2>/dev/null || break
+            sleep .1
+        done
+        grep -Fq 'Система готова' "$work/client.log" || { cat "$work/client.log"; exit 1; }
+        grep -Fx "MTU_RESULT=$status:1320" "$AMNEZIA_PROXY_RUNTIME_DIR/session.state"
+        at "$phone" ip -o link show dev laptop | grep 'mtu 1320 '
+        expect_exit 20 198.51.100.1
+        at "$phone" "$project/apm" stop
+        wait "$client" || true
+        client=
+    done
+    at "$phone" ip link set wifi mtu 1500
+)
 expect_exit 20 198.51.100.1
 echo 'OK: independent CLI profile, terminal QR, original peer and VPN exit'
 at "$exit_node" ping -4 -q -I awg-vps -c 3 -W 1 10.20.0.2 >/dev/null

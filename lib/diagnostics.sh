@@ -141,7 +141,7 @@ do_gateway_snapshot() (
     fi
     python3 "$PROJECT_ROOT/lib/gateway_diagnostics.py" snapshot "$GATEWAY_HEALTH_FILE" "$phase" "$session" \
         "$policy" "$tunnel" "$route" "$GATEWAY_INGRESS_IF" "$GATEWAY_WAN_IF" "$WG_INTERFACE" \
-        "$GATEWAY_MATCH_ACTION" "$GATEWAY_DEFAULT_ACTION" "$GATEWAY_ZAPRET2_QUEUE" "$zapret_rules" "$zapret_listener" "$ISP_COUNT"
+        "$GATEWAY_MATCH_ACTION" "$GATEWAY_DEFAULT_ACTION" "$GATEWAY_ZAPRET2_QUEUE" "$zapret_rules" "$zapret_listener" "$ISP_COUNT" "${WG_MTU:-}" "${MTU_RESULT:-}"
 )
 
 do_test() {
@@ -329,6 +329,9 @@ diagnose_runtime() {
         if [[ "$mode" == diagnose ]] && (( owned )); then
             actual=$(effective_tunnel_mtu || true)
             echo "MTU: настроено=$WG_MTU, фактически=${actual:-UNKNOWN}"
+            if [[ -n "${MTU_RESULT:-}" ]]; then
+                echo "MTU: текущий предел=${MTU_RESULT#*:}, результат=${MTU_RESULT%:*}"
+            fi
             if recommended=$(recommended_awg_mtu); then
                 echo "MTU: оценка underlay минус 80 = $recommended; это не измерение PMTU"
                 if is_uint_between "$actual" 1 65535 && (( actual > recommended )); then

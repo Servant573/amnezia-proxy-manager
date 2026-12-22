@@ -22,7 +22,7 @@ export type LinkSettings = {
   protocol: Protocol
   host: string
   port: number | null
-  mtu: number | null
+  mtu: number | 'auto' | 'profile' | 'adaptive' | null
   profileMtu: number | null
   ispCidrs?: string
   ispAuth?: boolean

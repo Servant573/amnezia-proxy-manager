@@ -62,6 +62,6 @@ export async function readProfile(value: string) {
   const mtu = String(client?.mtu ?? '').trim() || native.MTU || ''
   return {
     endpoint: host && port ? host + ':' + port : native.Endpoint ?? '',
-    mtu: /^\d{1,4}$/.test(mtu) && Number(mtu) >= 576 && Number(mtu) <= 9000 ? Number(mtu) : null,
+    mtu: /^[1-9]\d{2,3}$/.test(mtu) && Number(mtu) >= 576 && Number(mtu) <= 9000 ? Number(mtu) : null,
   }
 }

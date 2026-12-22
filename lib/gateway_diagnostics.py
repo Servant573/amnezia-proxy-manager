@@ -205,16 +205,16 @@ def timed(probe, *args):
     return error, round((time.monotonic() - start) * 1000, 2) if error is None else None
 
 
-def system_echo(interface, index, size):
+def system_echo(interface, index, size, timeout=2):
     """Use iputils only on the original device, with the same IPv4 DF payload."""
     try:
         # A numeric IPv4 argument to ping -I selects a source address instead of a device.
         if socket.if_nametoindex(interface) != index or re.fullmatch(r"[0-9.]+", interface):
             return None
         result = subprocess.run(
-            ["ping", "-4", "-n", "-q", "-I", interface, "-c", "1", "-W", "2",
+            ["ping", "-4", "-n", "-q", "-I", interface, "-c", "1", "-W", str(timeout),
              "-M", "do", "-s", str(size - 28), DNS_ADDRESS],
-            env={**os.environ, "LC_ALL": "C"}, capture_output=True, timeout=3)
+            env={**os.environ, "LC_ALL": "C"}, capture_output=True, timeout=timeout + 1)
         if socket.if_nametoindex(interface) != index:
             return None
     except (OSError, subprocess.TimeoutExpired):
@@ -229,16 +229,17 @@ def system_echo(interface, index, size):
     return None
 
 
-def echo(interface, index, size):
+def echo(interface, index, size, timeout=2):
     try:
         sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM, socket.IPPROTO_ICMP)
     except PermissionError:
-        return system_echo(interface, index, size)
+        return system_echo(interface, index, size, timeout)
     except OSError:
         return None
     try:
         with sock:
             bind_probe(sock, interface, index)
+            sock.settimeout(timeout)
             # IP_MTU_DISCOVER = 10, IP_PMTUDISC_DO = 2. Size includes both IPv4 and ICMP headers.
             sock.setsockopt(socket.IPPROTO_IP, 10, 2)
             sock.connect((DNS_ADDRESS, 0))
@@ -256,6 +257,46 @@ def echo(interface, index, size):
         if error.errno == errno.EMSGSIZE:
             return "too-large"
     return None
+
+
+def adaptive_mtu(interface, index, limit):
+    """Bounded search for a working inner IPv4 packet size on this link."""
+    if not 576 <= limit <= 9000:
+        raise ValueError("Недопустимый предел MTU")
+    deadline = time.monotonic() + 10
+
+    def probe(size):
+        for _ in range(2):
+            if time.monotonic() >= deadline:
+                return None
+            result = echo(interface, index, size, timeout=0.5)
+            if isinstance(result, (float, int)):
+                return True
+            if result == "too-large":
+                return False
+            if result is None:
+                return None
+        return False
+
+    top = probe(limit)
+    if top:
+        return "confirmed", limit
+    if top is None or not probe(576):
+        return "unverified", limit
+    low, high = 576, limit
+    while high - low > 16:
+        mid = (low + high) // 2
+        ok = probe(mid)
+        if ok is None:
+            return "unverified", limit
+        if ok:
+            low = mid
+        else:
+            high = mid
+    # Distinguish a size-dependent failure from an outage during the search.
+    if not probe(low):
+        return "unverified", limit
+    return "limited", low
 
 
 def rates(before, after, duration):
@@ -382,7 +423,7 @@ def snapshot_link(interface):
 
 
 def snapshot(path, phase, session, policy, tunnel, route, ingress, wan, interface, match_action, default_action,
-             zapret_queue="", zapret_rules="0", zapret_listener="0", isp_count="0"):
+             zapret_queue="", zapret_rules="0", zapret_listener="0", isp_count="0", mtu_mode="", mtu_result=""):
     payload = {
         "version": 1,
         "observedAt": time.time(),
@@ -399,6 +440,11 @@ def snapshot(path, phase, session, policy, tunnel, route, ingress, wan, interfac
             "history": snapshot_history(Path(path), interface, session),
         },
     }
+    if tunnel == "1" and mtu_mode:
+        payload["vpn"]["mtuMode"] = mtu_mode
+        if mtu_result:
+            status, limit = mtu_result.split(":")
+            payload["vpn"]["mtuResult"] = {"status": status, "limit": int(limit)}
     if int(isp_count):
         payload["policy"]["ispCount"] = int(isp_count)
         if session:
@@ -509,6 +555,12 @@ def watch(interface, seconds, path, session):
                 point.update(rates(previous, current, tick - last_tick))
             previous, last_tick = current, tick
             points.append(point)
+            if current and current["index"] == index and current["mtu"] != mtu:
+                # The window has one MTU field. Retain RTT/rates but never
+                # attribute an earlier size's DF reply to the new size.
+                mtu = current["mtu"]
+                for sample_point in points:
+                    sample_point["df"] = None
     record = {"quality": summarize(points, mtu), "start": start, "end": time.time(), "interface": interface, "session": session,
               "checks": checks, "handshake": latest_handshake(interface)}
     write_history(path, record)
@@ -518,7 +570,15 @@ def watch(interface, seconds, path, session):
 
 def main(args):
     mode, *values = args
-    if mode == "explain":
+    if mode == "mtu-confirm":
+        interface, index, size = values
+        for _ in range(2):
+            if not isinstance(echo(interface, int(index), int(size), timeout=0.5), (int, float)):
+                return 1
+    elif mode == "mtu":
+        interface, index, limit = values
+        print(*adaptive_mtu(interface, int(index), int(limit)))
+    elif mode == "explain":
         explain(*values)
     elif mode == "diff":
         diff(*values)

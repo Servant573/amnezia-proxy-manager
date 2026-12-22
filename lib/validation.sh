@@ -1,5 +1,9 @@
 #!/bin/bash
 
+valid_wg_mtu() {
+    [[ "$1" == auto || "$1" == profile || "$1" == adaptive ]] || is_uint_between "$1" 576 9000
+}
+
 is_uint_between() {
     local value="$1" lower="$2" upper="$3"
     [[ "$value" =~ ^(0|[1-9][0-9]{0,9})$ ]] && (( value >= lower && value <= upper ))
@@ -183,7 +187,7 @@ validate_vpn_config() {
         is_uint_between "$lo" 0 65535 && is_uint_between "$hi" 0 65535 && (( lo <= hi )) || die "$key: ожидается число 0–65535 или диапазон min-max"
         [[ "$value" == "$lo" || "$value" == "$lo-$hi" ]] || die "$key: некорректный диапазон"
     done
-    [[ "$WG_MTU" == auto ]] || is_uint_between "$WG_MTU" 576 9000 || die "WG_MTU должен быть auto или от 576 до 9000"
+    valid_wg_mtu "$WG_MTU" || die "WG_MTU должен быть profile, auto, adaptive или от 576 до 9000"
     for item in $IPLIST_URLS; do is_https_url "$item" || die "IPLIST_URLS: ожидаются HTTPS URL"; done
     value="${ALLOWED_IPS//[[:space:]]/}"
     [[ "$value" != ,* && "$value" != *, && "$value" != *,,* ]] || die "Некорректный список ALLOWED_IPS"

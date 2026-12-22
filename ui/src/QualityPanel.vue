@@ -110,7 +110,7 @@ async function measure() {
         <div><span>Средний RTT</span><strong>{{ ms(quality.rttMs) }}</strong><small>ICMP · 1.1.1.1</small></div>
         <div><span>ICMP без ответа</span><strong :class="{warning:quality.lost}">{{ loss }}</strong>
           <small>{{ quality.sent ? quality.lost + ' из ' + quality.sent + ' пакетов' : 'ICMP недоступен' }}</small></div>
-        <div><span>MTU интерфейса</span><strong>{{ quality.mtu ?? '—' }}</strong><small :class="{ warning: quality.mtuStatus !== 'confirmed' }">{{ mtuLabel[quality.mtuStatus] }} · DF</small></div>
+        <div><span>MTU в конце замера</span><strong>{{ quality.mtu ?? '—' }}</strong><small :class="{ warning: quality.mtuStatus !== 'confirmed' }">{{ mtuLabel[quality.mtuStatus] }} · DF</small></div>
         <div><span>Интервал</span><strong>{{ Math.round(record.end-record.start) }} с</strong><small>{{ record.currentSession ? 'Текущая сессия' : 'Прошлая сессия' }}</small></div>
       </div>
       <div class="chart">

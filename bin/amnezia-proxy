@@ -6,7 +6,7 @@ if (( BASH_VERSINFO[0] < 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] < 1) ))
     exit 2
 fi
 
-VERSION="0.14.1"
+VERSION="0.15.0"
 PROJECT_ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
 
 # shellcheck source=../lib/paths.sh
@@ -26,6 +26,8 @@ source "${PROJECT_ROOT}/lib/proxy.sh"
 source "${PROJECT_ROOT}/lib/full_tunnel.sh"
 # shellcheck source=../lib/tunnel.sh
 source "${PROJECT_ROOT}/lib/tunnel.sh"
+# shellcheck source=../lib/mtu.sh
+source "${PROJECT_ROOT}/lib/mtu.sh"
 source "${PROJECT_ROOT}/lib/guard.sh"
 source "${PROJECT_ROOT}/lib/ipv6.sh"
 # shellcheck source=../lib/gateway.sh

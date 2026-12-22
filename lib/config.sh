@@ -47,8 +47,9 @@ apply_vpn_link() {
             HeaderProtectionKey|ContentPaddingAddition|RandomTrailers|DisableCookies|RekeyAfterTime|RekeyTimeout|RejectAfterTime|KeepaliveTimeout|MaxHandshakeAttempts)
                 printf -v "$key" '%s' "$value" ;;
             WG_MTU)
-                if [[ -z "${WG_MTU:-}" ]] && is_uint_between "$value" 576 9000; then
-                    WG_MTU="$value"
+                if is_uint_between "$value" 576 9000; then
+                    WG_PROFILE_MTU="$value"
+                    : "${WG_MTU:=$value}"
                 fi
                 ;;
         esac
@@ -79,6 +80,8 @@ load_config() {
 
     local key value line number=0 known empty_keys=""
     local -A seen=()
+    WG_PROFILE_MTU=""
+    MTU_RESULT=""
     CONFIG_LOADED=0
     for key in $CONFIG_KEYS; do unset "$key"; done
     PROXY_IPS=""; PROXY_CONNECT_HOST=""; ENDPOINT_IPS=""; ENDPOINT_CONNECT_HOST=""

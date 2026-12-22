@@ -94,6 +94,10 @@ do_start() {
         fi
         vpn_wait_connected || die "Запуск отменён: VPN-соединение не установлено"
         check_stop_requested
+        if (( ! GATEWAY_ON )) && [[ "${WG_MTU:-}" == adaptive ]]; then
+            adapt_tunnel_mtu || die "Не удалось настроить адаптивный MTU"
+        fi
+        check_stop_requested
     fi
     if (( GATEWAY_ON )); then
         gateway_activate "$gateway_networks" "$gateway_force_tunnel" "$gateway_block" || die 'Не удалось активировать правила шлюза'
@@ -242,6 +246,7 @@ cleanup() {
         return
     fi
     CLEANUP_DONE=1
+    mtu_stop_probe
     if [[ "$CONFIG_LOADED" == "1" ]]; then
         log WARN "Менеджер завершает работу, останавливаю сервисы..."
         # Startup failure must not adopt resources from a previous session.
@@ -311,5 +316,6 @@ run_manager() {
             [[ "$active_index" == "$(awk '{print $2}' "$TUNNEL_OWNER_FILE")" ]] || die "Потерян собственный VPN"
         fi
         if (( VPN_ON && PROXY_ON )); then guard_is_active || die "Потерян обязательный transport guard"; fi
+        if (( VPN_ON )) && [[ "${WG_MTU:-}" == adaptive ]]; then mtu_tick; fi
     done
 }

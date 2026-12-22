@@ -491,6 +491,20 @@ printf '%s\n' 'WG_MTU=1390' >> "$CONFIG_FILE"
 load_config >/dev/null
 assert_eq "1390" "$WG_MTU" "явный MTU имеет приоритет над VPN_LINK"
 
+for mode in profile auto adaptive; do
+    printf '%s\n' WG_INTERFACE=amn-test PROXY_ON=off "VPN_LINK=$VPN_PLAIN" "WG_MTU=$mode" > "$CONFIG_FILE"
+    load_config >/dev/null
+    assert_eq "$mode" "$WG_MTU" "режим MTU"
+    assert_eq 1280 "$WG_PROFILE_MTU" "предел профиля"
+    generate_wg_config >/dev/null
+    if [[ "$mode" == profile ]]; then
+        grep -Fxq 'MTU = 1280' "$WG_TMP_CONF" || fail 'profile не применил MTU ссылки'
+    elif grep -q '^MTU =' "$WG_TMP_CONF"; then
+        fail "$mode должен начать с расчёта awg-quick"
+    fi
+    rm -f -- "$WG_TMP_CONF"
+done
+
 for mtu_source in native 0; do
     printf '%s\n' 'WG_INTERFACE=amn-test' "VPN_LINK=$(make_vpn_link plain "$mtu_source")" \
         'PROXY_STRING=203.0.113.1:3128:user:pa:ss' > "$CONFIG_FILE"

@@ -101,6 +101,30 @@ class QualityTests(unittest.TestCase):
             self.assertEqual(z, dict(queue=0, listener=listener == "1", rules=rules == "1",
                                      ready=rules == listener == "1"))
 
+    def test_adaptive_mtu(self):
+        for limit in (576, 1280, 1300, 1376, 1420):
+            def probe(iface, index, size, timeout):
+                self.assertEqual((iface, index), ("awg-out", 7))
+                return 1.0 if size <= limit else "too-large"
+            with patch.object(diagnostics, "echo", side_effect=probe):
+                status, mtu = diagnostics.adaptive_mtu("awg-out", 7, 1420)
+                self.assertEqual(status, "confirmed" if limit == 1420 else "limited")
+                self.assertTrue(limit - 16 <= mtu <= limit)
+
+    def test_adaptive_mtu_does_not_infer_a_limit_from_missing_icmp(self):
+        for responses in ([None], ["timeout"] * 4, ["timeout", "timeout", 1.0, None]):
+            with patch.object(diagnostics, "echo", side_effect=responses):
+                self.assertEqual(diagnostics.adaptive_mtu("vpn", 2, 1376), ("unverified", 1376))
+        with patch.object(diagnostics, "echo", side_effect=["timeout", 1.0]):
+            self.assertEqual(diagnostics.adaptive_mtu("vpn", 2, 1376), ("confirmed", 1376))
+
+    def test_mtu_increase_requires_two_replies(self):
+        for replies, expected in (([1.0, 3.0], 0), ([1.0, "timeout"], 1), ([None], 1), (["too-large"], 1)):
+            with patch.object(diagnostics, "echo", side_effect=replies) as probe:
+                self.assertEqual(diagnostics.main(["mtu-confirm", "awg-out", "7", "1420"]), expected)
+                self.assertEqual(probe.call_count, len(replies))
+                probe.assert_called_with("awg-out", 7, 1420, timeout=0.5)
+
     def test_rates_handle_resets_and_replaced_interfaces(self):
         before = dict(index=2, up=True, rx=200, tx=100)
         after = dict(index=2, up=True, rx=800, tx=0)
@@ -240,6 +264,14 @@ class RouteChanges(unittest.TestCase):
 
 
 class DevicePanel(unittest.TestCase):
+    def test_keep_local_tunnel_settings(self):
+        draft = b'GATEWAY_INGRESS_IF="in0"\nWG_INTERFACE="out0"\n'
+        old = draft + b'WG_MTU=auto\nBLOCK_IPV6=on\nVPN_CONNECT_TIMEOUT=7\nPERSISTENTKEEPALIVE=30\nVPN_LINK=secret\n'
+        extra = serve.ingress_defaults(old, draft)
+        self.assertEqual(extra, b'\nWG_MTU=auto\nBLOCK_IPV6=on\nVPN_CONNECT_TIMEOUT=7\nPERSISTENTKEEPALIVE=30\n')
+        self.assertNotIn(b'WG_MTU', serve.ingress_defaults(old, draft + b'WG_MTU=adaptive\n'))
+        self.assertEqual(serve.ingress_defaults(old, draft.replace(b'out0', b'other')), b'\nBLOCK_IPV6=on\n')
+
     def test_preview_keeps_only_missing_settings_for_same_ingress(self):
         old = (b"GATEWAY_INGRESS_IF=awg-in\nGATEWAY_INGRESS_CONFIG=/etc/apm/awg-in.conf\n"
                b"GATEWAY_INGRESS_HOST=vpn.example.org\nVPN_LINK=secret\n")

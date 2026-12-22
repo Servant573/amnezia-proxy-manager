@@ -12,6 +12,7 @@ session_write() {
         version=4
         keys="$SESSION_KEYS $GATEWAY_SESSION_KEYS GATEWAY_ZAPRET2_QUEUE ISP_COUNT ISP_PORT"
     fi
+    if [[ -n "${MTU_RESULT:-}" ]]; then keys+=" MTU_RESULT"; fi
     SESSION_PHASE=${1:-starting}
     SESSION_ID=${SESSION_ID:-$(cat /proc/sys/kernel/random/uuid)}
     tmp=$(mktemp "$RUNTIME_DIR/session.XXXXXX") || return 1
@@ -31,7 +32,7 @@ session_load() {
     while IFS= read -r line || [[ -n "$line" ]]; do
         [[ "$line" == *=* && "$line" != *[[:cntrl:]]* ]] || return 1
         key=${line%%=*}; value=${line#*=}
-        [[ " version $SESSION_KEYS $GATEWAY_SESSION_KEYS GATEWAY_ZAPRET2_QUEUE ISP_COUNT ISP_PORT " == *" $key "* && -z "${values[$key]+set}" ]] || return 1
+        [[ " version $SESSION_KEYS $GATEWAY_SESSION_KEYS GATEWAY_ZAPRET2_QUEUE ISP_COUNT ISP_PORT MTU_RESULT " == *" $key "* && -z "${values[$key]+set}" ]] || return 1
         values[$key]=$value
     done < "$SESSION_FILE"
     case "${values[version]:-}" in
@@ -50,6 +51,11 @@ session_load() {
             ;;
         *) return 1 ;;
     esac
+    MTU_RESULT=""
+    if [[ -n "${values[MTU_RESULT]:-}" ]]; then
+        [[ "${values[WG_MTU]:-}" == adaptive && "${values[MTU_RESULT]}" =~ ^(confirmed|limited|unverified|unrouted):[0-9]{3,4}$ ]] || return 1
+        keys+=" MTU_RESULT"
+    fi
     set -- $keys
     [[ "${#values[@]}" -eq $(($# + 1)) ]] || return 1
     [[ "${values[VPN_ON]:-}" =~ ^[01]$ && "${values[PROXY_ON]:-}" =~ ^[01]$ ]] || return 1
@@ -67,7 +73,7 @@ session_load() {
         STARTUP_HEALTHCHECK=off
         if (( PROXY_ON )); then validate_sandbox_config; fi
         if (( VPN_ON )); then
-            [[ "$WG_MTU" == auto ]] || is_uint_between "$WG_MTU" 576 9000 || exit 1
+            valid_wg_mtu "$WG_MTU" || exit 1
         fi
     ) || return 1
     for key in "$@"; do printf -v "$key" '%s' "${values[$key]}"; done

@@ -37,6 +37,8 @@ PRESHARED_KEY="replace-me"
 ENDPOINT=198.51.100.10:51820
 PERSISTENTKEEPALIVE=25
 # По умолчанию используется допустимый MTU профиля VPN_LINK или auto.
+# profile берёт MTU ссылки и переходит к auto при отсутствии значения.
+# adaptive ограничивает расчёт MTU профилем и проверяет DF до 1.1.1.1 через VPN при старте и в фоне.
 # Явное auto использует расчёт awg-quick: MTU маршрута к endpoint минус 80.
 # Число задаёт фиксированный MTU, например WG_MTU=1390.
 # WG_MTU=auto

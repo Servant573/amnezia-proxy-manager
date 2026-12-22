@@ -40,6 +40,8 @@ export type Snapshot = {
   ingress: Connection
   wan: Connection
   vpn: Connection & {
+    mtuMode?: string
+    mtuResult?: { status: 'confirmed' | 'limited' | 'unverified' | 'unrouted'; limit: number }
     routeVerified: boolean
     handshake: number | null
     history: Measurement[] | null
@@ -237,6 +239,11 @@ export function liveTopology(snapshot: Snapshot | null, offline = false): Gatewa
           ['Сессия замера', last ? (last.currentSession ? 'Текущая' : 'Прошлая') : unknown],
         ],
         settings: [['Протокол', 'AmneziaWG · UDP'], ['Интерфейс', vpn?.interface ?? unknown], ['MTU', vpn?.link ? String(vpn.link.mtu) : unknown],
+          ['Режим MTU', vpn?.mtuMode ?? unknown],
+          ['Подбор MTU', vpn?.mtuResult ? ({
+            confirmed: 'Предел подтверждён', limited: 'Размер уменьшен', unverified: 'ICMP не подтверждён',
+            unrouted: 'Адрес проверки вне VPN',
+          }[vpn.mtuResult.status] + ' · предел ' + vpn.mtuResult.limit) : '—'],
           ['zapret2', z ? `NFQUEUE ${z.queue} · UDP VPN-туннеля` : 'Не настроен'],
           ['DNS и ICMP', '1.1.1.1'], ['HTTPS', 'dns.google · 8.8.8.8'],
           ['Автозамер', snapshot?.monitor?.automatic ? '12 с каждую минуту' : 'Выключен']],

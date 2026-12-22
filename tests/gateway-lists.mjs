@@ -53,3 +53,10 @@ test('Preserve legacy policy and reject silent changes to existing BLOCK routes'
   const changed = inspectGateway(newDraft(), { ...settings, lists: [list('A', 'direct', '192.0.2.3')] })
   assert.match(changed.problems.join(' '), /обычного списка/)
 })
+
+test('Emit the explicit CLI MTU mode, keep unset drafts inheritable', () => {
+  for (const mtu of [null, 'profile', 'auto', 'adaptive', 1350]) {
+    const config = renderGatewayConfig(inspectGateway(newDraft(), defaultGatewaySettings).settings, true, { mtu, profileMtu: 1280 }, 'profile', [])
+    assert.deepEqual(config.split('\n').filter(row => row.startsWith('WG_MTU=')), mtu === null ? [] : ['WG_MTU=' + mtu])
+  }
+})

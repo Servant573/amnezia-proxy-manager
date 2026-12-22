@@ -219,6 +219,10 @@ gateway_activate() {
             run_privileged ip -4 rule add pref "$GATEWAY_REPLY_PRIORITY" iif lo from "$source/32" \
                 lookup "$GATEWAY_ROUTE_TABLE" protocol "$GATEWAY_ROUTE_PROTO" || return 1
         done
+        if [[ "${WG_MTU:-}" == adaptive ]]; then
+            adapt_tunnel_mtu || return 1
+            check_stop_requested
+        fi
     fi
     {
         cat <<EOF

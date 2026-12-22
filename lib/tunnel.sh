@@ -36,9 +36,9 @@ generate_wg_config() {
 PrivateKey = ${PRIVATE_KEY}
 Address = ${ADDRESS}
 EOF
-        if [[ -n "$WG_MTU" && "$WG_MTU" != "auto" ]]; then
-            echo "MTU = ${WG_MTU}"
-        fi
+        local mtu="$WG_MTU"
+        if [[ "$mtu" == profile ]]; then mtu="${WG_PROFILE_MTU:-}"; fi
+        if [[ "$mtu" =~ ^[0-9]+$ ]]; then echo "MTU = $mtu"; fi
         if (( ${GATEWAY_ON:-0} )); then
             echo 'Table = off'
         elif [[ "$ALLOWED_IPS" == 0.0.0.0/0 ]]; then
@@ -137,7 +137,8 @@ verify_tunnel_routes() {
 
 underlay_mtu_for_ipv4() {
     local ip="$1" route dev mtu
-    route=$(route_for_endpoint "$ip") || return 1
+    route=${2:-}
+    if [[ -z "$route" ]]; then route=$(route_for_endpoint "$ip") || return 1; fi
     mtu=$(awk '{for (i=1; i<=NF; i++) if ($i == "mtu") {print $(i+1); exit}}' <<< "$route")
     if [[ "$mtu" =~ ^[0-9]+$ ]]; then
         printf '%s' "$mtu"
@@ -158,6 +159,48 @@ recommended_awg_mtu() {
     underlay=$(underlay_mtu_for_ipv4 "$ip") || return 1
     (( underlay > 80 )) || return 1
     printf '%s' "$((underlay - 80))"
+}
+
+mtu_limit() {
+    local limit="$1"
+    if (( limit > 9000 )); then limit=9000; fi
+    if [[ -n "$WG_PROFILE_MTU" ]] && (( WG_PROFILE_MTU < limit )); then limit=$WG_PROFILE_MTU; fi
+    printf '%s' "$limit"
+}
+
+mtu_probe_routed() {
+    local route
+    route=$(route_for_ipv4 1.1.1.1) && route_uses_interface "$route" "$WG_INTERFACE"
+}
+
+adapt_tunnel_mtu() {
+    local owner index boot current limit result status selected
+    read -r owner index boot < "$TUNNEL_OWNER_FILE" || return 1
+    [[ "$owner" == "$WG_INTERFACE" && "$(interface_index "$owner")" == "$index" ]] || return 1
+    current=$(effective_tunnel_mtu) && is_uint_between "$current" 576 65535 || return 1
+    MTU_INDEX=$index
+    limit=$(mtu_limit "$current")
+
+    # Never send a measurement outside the configured routes on a split client.
+    if (( ! GATEWAY_ON )) && ! mtu_probe_routed; then
+        result="unrouted $limit"
+    else
+        result=$(python3 -B "$PROJECT_ROOT/lib/gateway_diagnostics.py" mtu "$owner" "$index" "$limit") || return 1
+    fi
+    read -r status selected <<< "$result"
+    is_uint_between "$selected" 576 "$limit" || return 1
+    [[ "$(interface_index "$owner")" == "$index" ]] || return 1
+    if (( current != selected )); then
+        run_privileged ip link set dev "$owner" mtu "$selected" || return 1
+        [[ "$(effective_tunnel_mtu)" == "$selected" ]] || return 1
+    fi
+    MTU_RESULT="$status:$limit"
+    case "$status" in
+        confirmed|limited) log OK "MTU $owner: выбран $selected, предел $limit, DF подтверждён" ;;
+        unrouted) log WARN "MTU $owner: $selected без проверки, 1.1.1.1 вне маршрутов VPN" ;;
+        unverified) log WARN "MTU $owner: $selected без подтверждения ICMP" ;;
+        *) return 1 ;;
+    esac
 }
 
 effective_tunnel_mtu() {

@@ -22,12 +22,15 @@ MAX_CONFIG_REQUEST = 256 * 1024
 
 
 def ingress_defaults(previous, candidate):
-    """Keep local device settings when the draft targets the same ingress."""
+    """Preserve local settings only for the corresponding gateway interfaces."""
+    keep = {b"GATEWAY_INGRESS_IF", b"GATEWAY_INGRESS_CONFIG", b"GATEWAY_INGRESS_HOST", b"BLOCK_IPV6"}
+    tunnel = {b"WG_MTU", b"VPN_CONNECT_TIMEOUT", b"PERSISTENTKEEPALIVE"}
+
     def settings(data):
         result = {}
         for line in data.splitlines():
             key, sep, value = line.partition(b"=")
-            if sep and key.strip() in (b"GATEWAY_INGRESS_IF", b"GATEWAY_INGRESS_CONFIG", b"GATEWAY_INGRESS_HOST"):
+            if sep and key.strip() in keep | tunnel | {b"WG_INTERFACE"}:
                 result[key.strip()] = value.strip()
         return result
 
@@ -35,7 +38,9 @@ def ingress_defaults(previous, candidate):
     iface = b"GATEWAY_INGRESS_IF"
     if iface not in old or old[iface].strip(b"'\"") != new.get(iface, b"").strip(b"'\""):
         return b""
-    missing = [k + b"=" + v for k, v in old.items() if k != iface and k not in new]
+    if b"WG_INTERFACE" in new and old.get(b"WG_INTERFACE", b"").strip(b"'\"") == new[b"WG_INTERFACE"].strip(b"'\""):
+        keep.update(tunnel)
+    missing = [k + b"=" + v for k, v in old.items() if k in keep and k not in new]
     return b"\n" + b"\n".join(missing) + b"\n" if missing else b""
 
 

@@ -23,5 +23,7 @@ GATEWAY_FORCE_TUNNEL_CIDRS=
 
 # Отдельный профиль AmneziaWG для подключения APM к VPN-выходу.
 WG_INTERFACE=awg-out
+# Для замера MTU исходящего VPN при старте и в фоне раскомментируйте:
+# WG_MTU=adaptive
 # GATEWAY_ZAPRET2_QUEUE=200
 VPN_LINK="vpn://replace-with-vpn-exit-guest-key"
