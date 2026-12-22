@@ -383,8 +383,8 @@ stop_gateway() {
             elif [[ "$table" == *'chain apm_session {'* ]]; then
                 # An exclusive claim that lost the race owns no host resources.
                 (( ! routed )) || return 1
-                rm -f -- "$GATEWAY_FILE"
-                return
+                rm -f -- "$GATEWAY_FILE" || return 1
+                return 0
             fi
         fi
         if (( routed )); then

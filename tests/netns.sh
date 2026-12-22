@@ -130,6 +130,7 @@ verify_tunnel_routes >/dev/null
     [[ ! -e "$DIRECT_RULES_FILE" ]]
     (
         SESSION_ID="$boot"
+        start_full_policy() { :; }
         WG_INTERFACE=vpn-connected
         WG_TMP_CONF="$RUNTIME_DIR/$WG_INTERFACE.conf"
         ALLOWED_IPS=0.0.0.0/0

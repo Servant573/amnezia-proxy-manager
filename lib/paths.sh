@@ -35,6 +35,8 @@ PID_FILE="${RUNTIME_DIR}/3proxy.pid"
 MANAGER_PID_FILE="${RUNTIME_DIR}/manager.pid"
 LOCK_FILE="${RUNTIME_DIR}/manager.lock"
 ALLOWED_IPS_CACHE="${CACHE_DIR}/allowed_ips.txt"
+TUNNEL_PENDING_FILE="${RUNTIME_DIR}/tunnel.pending"
+FULL_OWNER_FILE="${RUNTIME_DIR}/full.owner"
 TUNNEL_OWNER_FILE="${RUNTIME_DIR}/tunnel.owner"
 DIRECT_RULES_FILE="${RUNTIME_DIR}/direct-rules.owner"
 GUARD_FILE="${RUNTIME_DIR}/guard.owner"
@@ -56,6 +58,7 @@ secure_directory() {
         current="${current%/}/$part"
         [[ ! -L "$current" ]] || { echo "Симлинк в пути запрещён: $current" >&2; return 1; }
         if [[ ! -e "$current" ]]; then
+            [[ ${2:-} != check ]] || return 0
             mkdir -m 700 -- "$current" || return 1
         fi
         [[ -d "$current" ]] || return 1
@@ -70,6 +73,7 @@ secure_directory() {
         fi
     done
     [[ "$(stat -c %u -- "$path")" == "$UID" ]] || return 1
+    [[ ${2:-} != check ]] || return 0
     chmod 700 -- "$path" || return 1
 }
 

@@ -6,7 +6,7 @@ if (( BASH_VERSINFO[0] < 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] < 1) ))
     exit 2
 fi
 
-VERSION="0.14.0"
+VERSION="0.14.1"
 PROJECT_ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
 
 # shellcheck source=../lib/paths.sh
@@ -22,6 +22,8 @@ source "${PROJECT_ROOT}/lib/network.sh"
 source "${PROJECT_ROOT}/lib/validation.sh"
 # shellcheck source=../lib/proxy.sh
 source "${PROJECT_ROOT}/lib/proxy.sh"
+# shellcheck source=../lib/full_tunnel.sh
+source "${PROJECT_ROOT}/lib/full_tunnel.sh"
 # shellcheck source=../lib/tunnel.sh
 source "${PROJECT_ROOT}/lib/tunnel.sh"
 source "${PROJECT_ROOT}/lib/guard.sh"
@@ -50,6 +52,7 @@ apm ${VERSION}
 
 Команды:
   start       Запустить настроенные компоненты в foreground
+  cleanup [--check]  Удалить остатки остановленной сессии или только проверить
   stop        Остановить запущенный менеджер и сетевые компоненты
   restart     Перезапустить менеджер
   status      Показать состояние менеджера и настроенных компонентов
@@ -127,6 +130,19 @@ main() {
         esac
     done
 
+    if [[ "$command" == cleanup ]]; then
+        if (( $# == 1 )) && [[ "$1" == --check ]]; then
+            cleanup_check
+        elif (( $# == 0 )); then
+            init_paths
+            do_stop cleanup
+            cleanup_check
+        else
+            echo "Использование: apm cleanup [--check]" >&2
+            return 2
+        fi
+        return
+    fi
     if [[ "$command" == doctor ]]; then
         do_doctor "$@"
         return $?

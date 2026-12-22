@@ -56,11 +56,14 @@ do_start() {
     load_config
     check_stop_requested
     check_deps
-    [[ ! -e "$SESSION_FILE" && ! -e "$TUNNEL_OWNER_FILE" && ! -e "$DIRECT_RULES_FILE" && ! -e "$GUARD_FILE" && ! -e "$PID_FILE" && ! -e "$IPV6_GUARD_FILE" && ! -e "$GATEWAY_FILE" ]] \
+    [[ ! -e "$SESSION_FILE" && ! -e "$TUNNEL_PENDING_FILE" && ! -e "$FULL_OWNER_FILE" && ! -e "$TUNNEL_OWNER_FILE" && ! -e "$DIRECT_RULES_FILE" && ! -e "$GUARD_FILE" && ! -e "$PID_FILE" && ! -e "$IPV6_GUARD_FILE" && ! -e "$GATEWAY_FILE" ]] \
         || die "Осталось состояние предыдущего запуска; сначала выполните stop"
     SESSION_ID=""
     session_write || die "Не удалось сохранить режим сессии"
     if (( GATEWAY_ON )); then
+        if [[ -n "${LOCK_FD:-}" ]]; then
+            watch_gateway </dev/null >/dev/null 2>&1 &
+        fi
         gateway_prepare || die 'Не удалось подготовить шлюз'
         gateway_block=$(gateway_cidrs "$GATEWAY_BLOCK_CIDRS" "$GATEWAY_BLOCK_CIDR_URLS") \
             || die 'Не удалось подготовить список блокировки'
@@ -131,9 +134,57 @@ stop_components() {
     stop_tunnel || return 1
     stop_guard || return 1
     unblock_ipv6 || return 1
-    rm -f -- "$SESSION_FILE"
+    rm -f -- "$SESSION_FILE" || return 1
     SESSION_OWNED=0
     log OK "Всё остановлено"
+}
+
+cleanup_check() {
+    local file found=0
+    secure_directory "$RUNTIME_DIR" check || return 2
+    for file in "$MANAGER_PID_FILE" "$SESSION_FILE" "$PID_FILE" "$PROXY_CFG" "$TUNNEL_PENDING_FILE" \
+        "$TUNNEL_OWNER_FILE" "$FULL_OWNER_FILE" "$DIRECT_RULES_FILE" "$GUARD_FILE" "$GATEWAY_FILE" \
+        "$IPV6_GUARD_FILE" "$SANDBOX_FILE" "$FW_PID_FILE"; do
+        [[ -e "$file" || -L "$file" ]] || continue
+        printf 'APM: %s\n' "${file##*/}"
+        found=1
+    done
+    # Older releases could leave a private key without an ownership record.
+    for file in "$RUNTIME_DIR"/*.conf; do
+        [[ -f "$file" && ! -L "$file" ]] || continue
+        if grep -q '^PrivateKey = ' "$file"; then
+            printf 'APM: %q (временный конфиг VPN)\n' "${file##*/}"
+            found=1
+        fi
+    done
+    if (( ! found )); then
+        echo "В каталоге runtime нет признаков сессии APM"
+    elif [[ ! -L "$MANAGER_PID_FILE" && -f "$MANAGER_PID_FILE" ]] && is_manager_running; then
+        echo "Менеджер работает. Для остановки используйте apm stop"
+    fi
+    return "$found"
+}
+
+# A separate process survives SIGKILL of the manager. Never unlock the
+# parent's shared file description, or touch a subsequent session.
+watch_gateway() {
+    trap - EXIT INT TERM
+    exec {LOCK_FD}>&-
+    LOCK_FD=""
+    python3 -c '
+import os, select, sys
+pid = int(sys.argv[1])
+poller = select.poll()
+poller.register(os.pidfd_open(pid), select.POLLIN)
+poller.poll()
+' "$$" || while kill -0 "$$" 2>/dev/null; do sleep 1; done
+    local attempt
+    for attempt in {1..10}; do
+        grep -Fxq "SESSION_ID=$SESSION_ID" "$SESSION_FILE" || return 0
+        sleep 0.3
+        do_stop cleanup "$SESSION_ID" && return 0
+    done
+    log ERR "Не удалось очистить шлюз после аварии"
 }
 
 do_stop() (
@@ -141,18 +192,22 @@ do_stop() (
     # EXIT cleanup would otherwise stop the proxy before checking active run.
     sandbox_acquire_lock || die "Сначала завершите активный run"
     trap sandbox_release_lock EXIT
-    do_stop_locked
+    do_stop_locked "$@"
 )
 
 do_stop_locked() {
     local manager_pid=""
     if is_manager_running; then
+        [[ ${1:-} != cleanup ]] || die "Менеджер работает. Используйте apm stop"
         manager_pid=$(read_pid "$MANAGER_PID_FILE")
     else
         local unverified_pid
         if unverified_pid=$(read_pid "$MANAGER_PID_FILE") && kill -0 "$unverified_pid" 2>/dev/null; then
-            release_lock
-            die "Живой PID менеджера не удалось идентифицировать; остановка запрещена"
+            if ! process_record_matches "$MANAGER_PID_FILE" "$unverified_pid" ||
+                same_process_alive "$unverified_pid" "$(process_identity "$unverified_pid")"; then
+                release_lock
+                die "Живой PID менеджера не удалось идентифицировать; остановка запрещена"
+            fi
         fi
     fi
 
@@ -171,6 +226,10 @@ do_stop_locked() {
     if is_manager_running; then
         release_lock
         die "Во время остановки запущен новый менеджер; повторите stop"
+    fi
+    if [[ -n "${2:-}" ]] && ! grep -Fxq "SESSION_ID=$2" "$SESSION_FILE"; then
+        release_lock
+        return 0
     fi
     rm -f "$MANAGER_PID_FILE"
     stop_components || { release_lock; die "Остановка не завершена; состояние сохранено для повторного stop"; }
@@ -208,7 +267,7 @@ cleanup() {
     if [[ "$(read_pid "$MANAGER_PID_FILE" 2>/dev/null || true)" == "$$" ]]; then
         rm -f "$MANAGER_PID_FILE"
     fi
-    if (( ${SESSION_OWNED:-0} )) && [[ ! -e "$PID_FILE" && ! -e "$TUNNEL_OWNER_FILE" && ! -e "$DIRECT_RULES_FILE" && ! -e "$GUARD_FILE" && ! -e "$IPV6_GUARD_FILE" && ! -e "$GATEWAY_FILE" ]]; then
+    if (( ${SESSION_OWNED:-0} )) && [[ ! -e "$PID_FILE" && ! -e "$TUNNEL_PENDING_FILE" && ! -e "$FULL_OWNER_FILE" && ! -e "$TUNNEL_OWNER_FILE" && ! -e "$DIRECT_RULES_FILE" && ! -e "$GUARD_FILE" && ! -e "$IPV6_GUARD_FILE" && ! -e "$GATEWAY_FILE" ]]; then
         rm -f -- "$SESSION_FILE"
     fi
     release_lock

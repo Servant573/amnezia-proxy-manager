@@ -259,6 +259,7 @@ Description=APM gateway
 Type=exec
 ExecStartPre=%h/.local/bin/apm --config %h/.config/amnezia-proxy-manager/config ui recover
 ExecStart=%h/.local/bin/apm --config %h/.config/amnezia-proxy-manager/config start
+ExecStopPost=%h/.local/bin/apm cleanup
 KillMode=mixed
 TimeoutStopSec=90s
 

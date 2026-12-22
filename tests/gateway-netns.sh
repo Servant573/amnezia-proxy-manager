@@ -601,8 +601,12 @@ expect_exit 20 198.51.100.1
 kill -KILL "$manager"
 wait "$manager" 2>/dev/null || true
 manager=
-at "$gateway" ip link del awg-out
+for ((i=0;i<100;i++)); do
+    [[ -e "$work/runtime/session.state" ]] || break
+    sleep .1
+done
 blocked 20
+apm cleanup --check
 apm stop
 
 write_config tunnel block
@@ -656,3 +660,98 @@ wait "$manager" || true
 manager=
 blocked 10
 echo 'OK: two AWG tunnels, policy explanation, pinned probes and recovery history, forced VPN, TCP/UDP, IPv6, link/rule loss, SIGKILL, stop and invalid lists'
+
+# Compare kernel state across repeated full-tunnel teardown, including a
+# missing device/table and a crash before awg-quick returns to the manager.
+unset -f curl
+write_config direct tunnel
+sed -i '/^GATEWAY_/d' "$AMNEZIA_PROXY_CONFIG"
+printf 'ALLOWED_IPS=0.0.0.0/0\nDIRECT_IPS=203.0.113.10\n' >> "$AMNEZIA_PROXY_CONFIG"
+at "$gateway" sysctl -qw net.ipv4.conf.all.src_valid_mark=0
+at "$gateway" ip -4 rule add pref 9000 table main suppress_prefixlength 0
+at "$gateway" ip -6 rule add pref 9000 table main suppress_prefixlength 0
+at "$gateway" ip -4 rule add pref 8999 fwmark 77 table main
+snapshot_policy() {
+    at "$gateway" ip -4 -N rule list
+    at "$gateway" ip -6 -N rule list
+    at "$gateway" ip -4 route list table all
+    at "$gateway" nft -s list ruleset
+    at "$gateway" sysctl net.ipv4.conf.all.src_valid_mark net.ipv4.ip_forward
+}
+snapshot_policy > "$work/before"
+check_cleanup() {
+    apm cleanup
+    apm cleanup --check
+    [[ ! -e "$work/runtime/awg-out.conf" ]]
+    snapshot_policy > "$work/after"
+    diff -u "$work/before" "$work/after"
+}
+start_gateway
+at "$gateway" ip -4 route get 203.0.113.20 | grep 'dev awg-out'
+at "$gateway" ip -4 route get 203.0.113.10 | grep 'dev wan'
+apm stop
+wait "$manager" || true
+manager=
+check_cleanup
+
+# Refuse to take over another application's priority.
+at "$gateway" ip -4 rule add pref 32765 lookup main
+if apm start > "$work/conflict.log" 2>&1; then exit 1; fi
+grep -F 'приоритеты полного VPN заняты' "$work/conflict.log"
+at "$gateway" ip -4 rule del pref 32765 lookup main
+check_cleanup
+
+# A new fwmark user may rely on the global sysctl. Keep the owner record
+# until a later cleanup is safe.
+start_gateway
+at "$gateway" ip -4 rule add pref 8998 fwmark 78 lookup main
+if apm stop; then echo 'Ignored new fwmark user'; exit 1; fi
+wait "$manager" || true
+manager=
+[[ -e "$work/runtime/full.owner" ]]
+[[ $(at "$gateway" sysctl -n net.ipv4.conf.all.src_valid_mark) == 1 ]]
+at "$gateway" ip -4 rule del pref 8998 fwmark 78 lookup main
+check_cleanup
+
+start_gateway
+kill -KILL "$manager"
+wait "$manager" 2>/dev/null || true
+manager=
+at "$gateway" ip link del awg-out
+at "$gateway" nft delete table ip "$(awk 'NR == 1 {print $1}' "$work/runtime/full.owner")"
+if apm cleanup --check; then echo 'Missing residual policy'; exit 1; fi
+check_cleanup
+
+sudo() {
+    if [[ "$1" == -n ]]; then shift; fi
+    if [[ "$1 $2" == 'awg-quick up' ]]; then return 1; fi
+    "$@"
+}
+export -f sudo
+if apm start > "$work/fail.log" 2>&1; then exit 1; fi
+grep -F 'awg-quick up' "$work/fail.log"
+[[ ! -e "$work/runtime/awg-out.conf" ]]
+check_cleanup
+
+sudo() {
+    if [[ "$1" == -n ]]; then shift; fi
+    "$@" || return 1
+    if [[ "$1 $2" == 'awg-quick up' ]]; then
+        touch "$AMNEZIA_PROXY_RUNTIME_DIR/up-done"
+        sleep 1
+    fi
+}
+export -f sudo
+nsenter --net="/proc/$gateway/ns/net" "$project/apm" start > "$work/manager.log" 2>&1 &
+manager=$!
+for ((i=0;i<100;i++)); do
+    [[ ! -e "$work/runtime/up-done" ]] || break
+    sleep .05
+done
+[[ -e "$work/runtime/up-done" && ! -e "$work/runtime/tunnel.owner" ]]
+kill -KILL "$manager"
+wait "$manager" 2>/dev/null || true
+manager=
+sleep 1.2
+check_cleanup
+echo 'OK: full VPN cleanup preserves foreign policy and recovers interrupted up'

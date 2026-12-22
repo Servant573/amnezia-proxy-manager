@@ -123,6 +123,8 @@ start_proxy() {
     rm -f "$PID_FILE"
 
     ensure_proxy_ports_available
+    [[ ! -e "$PROXY_CFG" ]] || die "Сначала проверьте остатки 3proxy через apm cleanup"
+    PROXY_OWNED=1
     generate_proxy_config
     log INFO "Запускаю 3proxy..."
     3proxy "$PROXY_CFG" &
@@ -133,7 +135,6 @@ start_proxy() {
         wait "$proxy_pid" 2>/dev/null || true
         die "Не удалось сохранить идентификатор процесса 3proxy"
     fi
-    PROXY_OWNED=1
     sleep 1.2
 
     if is_proxy_ready; then
@@ -141,6 +142,19 @@ start_proxy() {
     else
         stop_proxy
         die "Не удалось запустить 3proxy"
+    fi
+}
+
+remove_proxy_config() {
+    [[ -e "$PROXY_CFG" ]] || return 0
+    if [[ "$PROXY_OWNED" == 1 ]] || {
+        grep -Fxq 'nscache 65536' "$PROXY_CFG" && grep -q '^parent 1000 http ' "$PROXY_CFG" &&
+        grep -q '^parent 1000 connect+ ' "$PROXY_CFG"
+    }; then
+        rm -f -- "$PROXY_CFG"
+    else
+        log ERR "Неизвестный 3proxy.cfg сохранён"
+        return 1
     fi
 }
 
@@ -163,6 +177,7 @@ stop_proxy() {
             if process_record_matches "$PID_FILE" "$unverified_pid" &&
                 ! same_process_alive "$unverified_pid" "$(process_identity "$unverified_pid")"; then
                 rm -f "$PID_FILE"
+                remove_proxy_config || return 1
                 PROXY_OWNED=0
                 return 0
             fi
@@ -171,6 +186,7 @@ stop_proxy() {
         fi
         rm -f "$PID_FILE"
     fi
+    remove_proxy_config || return 1
     PROXY_OWNED=0
 }
 
