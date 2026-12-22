@@ -6,7 +6,7 @@ if (( BASH_VERSINFO[0] < 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] < 1) ))
     exit 2
 fi
 
-VERSION="0.15.0"
+VERSION="0.15.1"
 PROJECT_ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
 
 # shellcheck source=../lib/paths.sh
@@ -198,7 +198,7 @@ main() {
                 init_paths && do_gateway_explain "$2"
                 ;;
             1:history)
-                init_paths && python3 "$PROJECT_ROOT/lib/gateway_diagnostics.py" history "$GATEWAY_HEALTH_FILE"
+                init_paths && python3 -B "$PROJECT_ROOT/lib/gateway_diagnostics.py" history "$GATEWAY_HEALTH_FILE"
                 ;;
             1:snapshot)
                 do_gateway_snapshot

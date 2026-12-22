@@ -27,7 +27,7 @@ do_diagnose() {
         echo 'Маршрут диагностики отсутствует. Перезапустите APM, чтобы применить правила текущей версии.' >&2
         return 2
     fi
-    python3 "$PROJECT_ROOT/lib/gateway_diagnostics.py" watch "$WG_INTERFACE" "$seconds" "$GATEWAY_HEALTH_FILE" "$SESSION_ID"
+    python3 -B "$PROJECT_ROOT/lib/gateway_diagnostics.py" watch "$WG_INTERFACE" "$seconds" "$GATEWAY_HEALTH_FILE" "$SESSION_ID"
 }
 
 do_gateway_probe_isp() {
@@ -139,7 +139,7 @@ do_gateway_snapshot() (
     elif (( ! VPN_ON )); then
         WG_INTERFACE=""
     fi
-    python3 "$PROJECT_ROOT/lib/gateway_diagnostics.py" snapshot "$GATEWAY_HEALTH_FILE" "$phase" "$session" \
+    python3 -B "$PROJECT_ROOT/lib/gateway_diagnostics.py" snapshot "$GATEWAY_HEALTH_FILE" "$phase" "$session" \
         "$policy" "$tunnel" "$route" "$GATEWAY_INGRESS_IF" "$GATEWAY_WAN_IF" "$WG_INTERFACE" \
         "$GATEWAY_MATCH_ACTION" "$GATEWAY_DEFAULT_ACTION" "$GATEWAY_ZAPRET2_QUEUE" "$zapret_rules" "$zapret_listener" "$ISP_COUNT" "${WG_MTU:-}" "${MTU_RESULT:-}"
 )

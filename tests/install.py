@@ -41,6 +41,32 @@ with tempfile.TemporaryDirectory() as directory:
     app = prefix / 'bin/apm'
     current = prefix / 'libexec/amnezia-proxy-manager/current'
     first = current.resolve()
+    cache = first / 'lib/__pycache__'
+    cache.mkdir()
+    cached = cache / 'isp.cpython-312.pyc'
+    cached.write_bytes(b'old bytecode')
+    for name in ('notes.txt', 'unknown.cpython-312.pyc'):
+        foreign = cache / name
+        foreign.write_text('keep')
+        make(ok=False)
+        make('uninstall', ok=False)
+        assert foreign.read_text() == 'keep' and cached.exists()
+        foreign.unlink()
+    cached.unlink()
+    cached.symlink_to(first / 'lib/isp.py')
+    make(ok=False)
+    make('uninstall', ok=False)
+    assert cached.is_symlink()
+    cached.unlink()
+    cache.rmdir()
+    cache.symlink_to(base)
+    make(ok=False)
+    make('uninstall', ok=False)
+    cache.unlink()
+    cache.mkdir()
+    cached.write_bytes(b'old bytecode')
+    make()
+    assert current.resolve() == first and not cached.exists()
     # Hide source tree completely while executing installed commands.
     away = base / 'hidden-source'
     source.rename(away)
@@ -105,8 +131,9 @@ with patch.object(install.shutil, 'copyfile', fail_copy):
     shutil.copy2(ROOT / 'lib/vpn_link.py', helper)
     with (source / 'lib/vpn.sh').open('a') as f:
         f.write('\n# new release\n')
+    cached.write_bytes(b'old bytecode')
     make()
-    assert current.resolve() != first and first.exists()
+    assert current.resolve() != first and first.exists() and not cached.exists()
     # Foreign files prevent recursive removal.
     foreign = first / 'foreign'
     foreign.write_text('keep')
@@ -117,6 +144,7 @@ with patch.object(install.shutil, 'copyfile', fail_copy):
     config_dir.mkdir(parents=True)
     user_config = config_dir / 'config'
     user_config.write_text('private config')
+    cached.write_bytes(b'old bytecode')
     make('uninstall')
     assert not any((prefix / 'bin' / name).exists() for name in ('apm', 'apm-gui', 'amnezia-proxy-manager', 'amnezia-proxy-gui'))
     assert not app.exists() and user_config.read_text() == 'private config'

@@ -13,6 +13,17 @@ test ! -L "$cli"
 make install
 test "$(command -v apm)" = "$cli"
 test "$(apm --version)" = "$(/root/.local/bin/apm --version)"
+lib=/root/.local/libexec/amnezia-proxy-manager/current/lib
+apm gateway history
+apm gateway snapshot >/dev/null
+test ! -e "$lib/__pycache__"
+# Reproduce a legacy diagnostic invocation without -B.
+python3 "$lib/gateway_diagnostics.py" history /tmp/no-history
+test -f "$lib"/__pycache__/isp.*.pyc
+make install
+test -z "$(find "$lib/__pycache__" -name '*.pyc')"
+apm gateway history
+echo 'OK: reinstall after legacy diagnostics'
 unlink "$cli"
 make install
 make install

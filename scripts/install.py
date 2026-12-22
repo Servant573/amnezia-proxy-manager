@@ -80,14 +80,29 @@ def expected_release(path):
             fail(f'Некорректный SHA256 в receipt: {name}')
     expected = set(data['files']) | {'receipt.json'}
     expected_dirs = {str(p) for name in expected for p in Path(name).parents if p != Path('.')}
+    # Older diagnostics cached imported helpers alongside installed sources.
+    cache_dirs = {path / name.parent / '__pycache__' for name in map(Path, expected) if name.suffix == '.py'}
+    bytecode = []
     for item in path.rglob('*'):
+        if item.is_symlink():
+            fail(f'Посторонний файл в установке: {item}')
+        if item in cache_dirs and item.is_dir():
+            continue
+        if item.parent in cache_dirs and item.is_file():
+            match = re.fullmatch(r'(.+)\.cpython-[0-9]+t?(?:\.opt-[12])?\.pyc', item.name)
+            if match and str(item.parent.parent.relative_to(path) / (match[1] + '.py')) in expected:
+                bytecode.append(item)
+                continue
         name = str(item.relative_to(path))
-        if item.is_symlink() or (item.is_dir() and name not in expected_dirs) or (not item.is_dir() and name not in expected):
+        if (item.is_dir() and name not in expected_dirs) or (not item.is_dir() and name not in expected):
             fail(f'Посторонний файл в установке: {item}')
     for name, checksum in data['files'].items():
         item = path / name
         if not item.is_file() or digest(item) != checksum:
             fail(f'Установленный файл изменён: {item}')
+    # Never reuse unchecked bytecode, even with python -B.
+    for item in bytecode:
+        item.unlink()
 
 
 @contextlib.contextmanager
